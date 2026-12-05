@@ -229,7 +229,7 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	}
 	str(&o.input, ".", "Pasta do jogo ou arquivo", "i", "input")
 	str(&o.output, "", "Pasta de destino", "o", "output")
-	str(&o.extractor, "", "Força o extrator: rpgmaker, wolfrpg, csv, json", "e", "extractor")
+	str(&o.extractor, "", "Força o extrator: rpgmaker, wolfrpg, antoolkit, csv, json", "e", "extractor")
 	fs.Var(&o.extOpts, "opt", "Opção do extrator chave=valor (repetível)")
 	str(&o.translator, "google", "Provedor de tradução", "t", "translator", "service")
 	str(&o.source, "ja", "Idioma de origem", "s", "source", "from")
@@ -917,7 +917,7 @@ func runFilenames(args []string) int {
 
 func printLists() {
 	fmt.Println(i18n.T("list_extractors"))
-	for _, e := range []string{"rpgmaker", "wolfrpg", "csv", "json"} {
+	for _, e := range []string{"rpgmaker", "wolfrpg", "antoolkit", "csv", "json"} {
 		fmt.Println("  -", i18n.T("extractor_"+e))
 	}
 	fmt.Println(i18n.T("list_translators"))

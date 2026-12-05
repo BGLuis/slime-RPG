@@ -245,3 +245,33 @@ func TestWolfBooleanOptionsRejectUnknownValues(t *testing.T) {
 		}
 	}
 }
+
+func TestUnityANToolkitPlanAndSlotOption(t *testing.T) {
+	if err := ValidateOptions(map[string]string{OptUnitySlot: "invalid"}); err == nil {
+		t.Fatal("unity.slot=invalid deveria falhar")
+	}
+	if err := ValidateOptions(map[string]string{OptUnitySlot: "ja"}); err != nil {
+		t.Fatalf("unity.slot=ja deveria ser válido: %v", err)
+	}
+
+	root := filepath.Join(t.TempDir(), "Game")
+	managed := filepath.Join(root, "Game_Data", "Managed")
+	if err := os.MkdirAll(managed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managed, "Assembly-CSharp.dll"), []byte("ANToolkit.Localization TranslationJson"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ForDetection(det, map[string]string{OptUnitySlot: "ru"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	if len(plan.Files) != 1 || plan.Files[0].Rel != "Game_Data/StreamingAssets/Languages/ru_translation.tjson" {
+		t.Fatalf("plan.Files = %+v", plan.Files)
+	}
+}

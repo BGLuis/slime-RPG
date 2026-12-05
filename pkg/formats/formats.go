@@ -18,6 +18,7 @@ import (
 	rpgjson "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rvdata"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
@@ -103,12 +104,14 @@ const (
 	OptWolfPreserveTit = "wolf.preserve_title" // booleano; padrão true (não invalida saves)
 	OptWolfTargetFont  = "wolf.target_font"    // nome da fonte; vazio mantém a do jogo
 	OptWolfRepackMode  = "wolf.repack_mode"    // booleano; true gera Data/Data.wolf
+	OptUnitySlot       = "unity.slot"          // slot .tjson: es, ru, ja, zh-CN (padrão es)
 )
 
 // KnownOptions lista as chaves aceitas em ExtractorOptions.
 var KnownOptions = []string{
 	OptCSVColumns, OptCSVDelimiter, OptJSONKeys,
 	OptWolfPreserveTit, OptWolfTargetFont, OptWolfRepackMode,
+	OptUnitySlot,
 }
 
 // ValidateOptions rejeita chaves desconhecidas e valores inválidos.
@@ -128,6 +131,11 @@ func ValidateOptions(opts map[string]string) error {
 	if v := opts[OptCSVDelimiter]; v != "" {
 		if _, ok := parseDelimiter(v); !ok {
 			return fmt.Errorf("invalid %s %q: use a single character or \\t", OptCSVDelimiter, v)
+		}
+	}
+	if v := opts[OptUnitySlot]; strings.TrimSpace(v) != "" {
+		if _, err := unity.SlotForTargetLang("", v); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -200,6 +208,8 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 		return detector.EngineRPGMakerMV, true
 	case "wolfrpg":
 		return detector.EngineWolfRPG, true
+	case "antoolkit":
+		return detector.EngineUnityANToolkit, true
 	case "csv":
 		return detector.EngineCSV, true
 	case "json":
@@ -213,7 +223,7 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 func ForceExtractor(det *detector.DetectionResult, name string) (*detector.DetectionResult, error) {
 	engine, ok := EngineFor(name, det.Engine)
 	if !ok {
-		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, csv or json)", name)
+		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, csv or json)", name)
 	}
 	forced := *det
 	if engine != det.Engine {
@@ -266,6 +276,12 @@ func ForDetection(det *detector.DetectionResult, opts map[string]string) (*Plan,
 	}
 
 	plan := &Plan{Root: det.GamePath, Format: format}
+	if det.Engine == detector.EngineUnityANToolkit {
+		if err := plan.addANToolkit(det, format, opts[OptUnitySlot]); err != nil {
+			return nil, err
+		}
+		return plan, nil
+	}
 	for _, dir := range scanDirs(det) {
 		plan.addTree(dir, format)
 	}
@@ -306,6 +322,34 @@ func (p *Plan) addPacked(dirs []string, format Format, x *wolfrpg.Extractor) err
 	return nil
 }
 
+func (p *Plan) addANToolkit(det *detector.DetectionResult, format Format, slotOverride string) error {
+	dataDir := det.DataDir
+	if resolved, ok := unity.IsANToolkitGame(dataDir); ok {
+		dataDir = resolved
+	} else if resolved, ok := unity.IsANToolkitGame(p.Root); ok {
+		dataDir = resolved
+	} else {
+		return fmt.Errorf("%w: Assembly-CSharp.dll with ANToolkit.Localization not found", ErrUnsupported)
+	}
+	spec, err := unity.SlotForTargetLang("", slotOverride)
+	if err != nil {
+		return err
+	}
+	dataRel, err := filepath.Rel(p.Root, dataDir)
+	if err != nil || strings.HasPrefix(dataRel, "..") {
+		dataRel = ""
+	}
+	rel := filepath.ToSlash(filepath.Join(dataRel, "StreamingAssets", "Languages", spec.FileName))
+	p.Files = append(p.Files, File{
+		Rel:    rel,
+		Format: format,
+		Read: func() ([]byte, error) {
+			return unity.ExtractTranslationJSON(dataDir, spec.LangID)
+		},
+	})
+	return nil
+}
+
 // ForEngine devolve o formato da engine detectada, já configurado com opts.
 func ForEngine(engine detector.GameEngine, opts map[string]string) Format {
 	switch engine {
@@ -318,6 +362,8 @@ func ForEngine(engine detector.GameEngine, opts map[string]string) Format {
 		x.PreserveTitle = true
 		x.ApplyOptions(wolfOptions(opts))
 		return wolf{x: x}
+	case detector.EngineUnityANToolkit:
+		return antoolkitFormat{x: unity.NewExtractor()}
 	case detector.EngineCSV:
 		x := csvx.NewCSVExtractor()
 		x.Columns = splitList(opts[OptCSVColumns])
@@ -474,6 +520,21 @@ func (jsonFormat) Masker() *masking.Masker {
 	return masking.NewMaskerWith(genericjson.MaskMatchers()...)
 }
 
+type antoolkitFormat struct{ x *unity.Extractor }
+
+func (antoolkitFormat) Name() string              { return "antoolkit" }
+func (antoolkitFormat) Extensions() []string      { return []string{"tjson"} }
+func (f antoolkitFormat) Handles(rel string) bool { return f.x.CanHandle(rel) }
+func (f antoolkitFormat) Extract(rel string, data []byte, src, _ string) ([]*model.Segment, error) {
+	return f.x.Extract(rel, data, src)
+}
+func (f antoolkitFormat) Inject(rel string, data []byte, segs []*model.Segment, _, tgt string) ([]byte, error) {
+	return f.x.Inject(rel, data, segs, tgt)
+}
+func (antoolkitFormat) Masker() *masking.Masker {
+	return masking.NewMaskerWith(unity.MaskMatchers()...)
+}
+
 // ExtensionsFor devolve o nome canônico e as extensões de um extrator da versão
 // Python (files_types), usados ao adotar uma tradução legada.
 func ExtensionsFor(name string) (string, []string) {
@@ -482,6 +543,8 @@ func ExtensionsFor(name string) (string, []string) {
 		return "rpgmaker", []string{"json", "rvdata2", "js"}
 	case "wolfrpg", "wolf":
 		return "wolfrpg", []string{"mps", "dat", "project", "txt"}
+	case "antoolkit", "unity", "unityantoolkit":
+		return "antoolkit", []string{"tjson"}
 	case "csv":
 		return "csv", []string{"csv"}
 	case "json":

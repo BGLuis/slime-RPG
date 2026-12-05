@@ -111,3 +111,36 @@ func TestGameNameSkipsDataFolders(t *testing.T) {
 		}
 	}
 }
+
+func TestDetect_UnityANToolkit(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "NeonGame")
+	managed := filepath.Join(root, "NeonGame_Data", "Managed")
+	if err := os.MkdirAll(managed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managed, "Assembly-CSharp.dll"), []byte("...ANToolkit.Localization...TranslationJson..."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Detect(root)
+	if err != nil {
+		t.Fatalf("Detect failed: %v", err)
+	}
+	if res.Engine != EngineUnityANToolkit {
+		t.Fatalf("Engine = %q, want %q", res.Engine, EngineUnityANToolkit)
+	}
+	if res.GameName != "NeonGame" {
+		t.Fatalf("GameName = %q, want NeonGame", res.GameName)
+	}
+
+	tjson := filepath.Join(t.TempDir(), "es_translation.tjson")
+	if err := os.WriteFile(tjson, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resFile, err := Detect(tjson)
+	if err != nil {
+		t.Fatalf("Detect(.tjson) failed: %v", err)
+	}
+	if resFile.Engine != EngineUnityANToolkit {
+		t.Fatalf("Engine(.tjson) = %q, want %q", resFile.Engine, EngineUnityANToolkit)
+	}
+}

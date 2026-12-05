@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 )
 
 var (
@@ -18,14 +20,15 @@ var (
 type GameEngine string
 
 const (
-	EngineRPGMakerMZ    GameEngine = "RPG Maker MZ"
-	EngineRPGMakerMV    GameEngine = "RPG Maker MV"
-	EngineRPGMakerVXAce GameEngine = "RPG Maker VX Ace"
-	EngineRPGMakerXP    GameEngine = "RPG Maker XP"
-	EngineWolfRPG       GameEngine = "WOLF RPG"
-	EngineCSV           GameEngine = "CSV"
-	EngineJSON          GameEngine = "JSON"
-	EngineUnknown       GameEngine = "Desconhecido"
+	EngineRPGMakerMZ     GameEngine = "RPG Maker MZ"
+	EngineRPGMakerMV     GameEngine = "RPG Maker MV"
+	EngineRPGMakerVXAce  GameEngine = "RPG Maker VX Ace"
+	EngineRPGMakerXP     GameEngine = "RPG Maker XP"
+	EngineWolfRPG        GameEngine = "WOLF RPG"
+	EngineUnityANToolkit GameEngine = "Unity (ANToolkit)"
+	EngineCSV            GameEngine = "CSV"
+	EngineJSON           GameEngine = "JSON"
+	EngineUnknown        GameEngine = "Desconhecido"
 )
 
 // MetaRecord reflete o arquivo .slime/meta.json criado após cada tradução.
@@ -111,6 +114,16 @@ func Detect(targetPath string) (*DetectionResult, error) {
 				ProbableLang: "ja",
 				FileCount:    1,
 				Description:  "Arquivo binário RPG Maker VX Ace",
+			}, nil
+		case ".tjson":
+			return &DetectionResult{
+				GamePath:     cleanPath,
+				GameName:     gameName,
+				DataDir:      filepath.Dir(cleanPath),
+				Engine:       EngineUnityANToolkit,
+				ProbableLang: "en",
+				FileCount:    1,
+				Description:  "Arquivo de localização Unity (ANToolkit)",
 			}, nil
 		}
 	}
@@ -202,6 +215,17 @@ func Detect(targetPath string) (*DetectionResult, error) {
 		}
 	}
 
+	// Detecta Unity (ANToolkit.Localization)
+	if unityDataDir, ok := unity.IsANToolkitGame(cleanPath); ok {
+		res.DataDir = unityDataDir
+		res.Engine = EngineUnityANToolkit
+		res.FileCount = 1
+		res.ProbableLang = "en"
+		res.LangDetectionConfidence = 95
+		res.Description = "Unity (ANToolkit) · dados em " + filepath.Base(unityDataDir)
+		return res, nil
+	}
+
 	// Detecta CSVs ou JSONs soltos
 	csvCount := countFiles(cleanPath, ".csv")
 	if csvCount > 0 {
@@ -236,7 +260,7 @@ func deriveGameName(cleanPath string) string {
 		base := filepath.Base(dir)
 		parent := filepath.Dir(dir)
 		lower := strings.ToLower(base)
-		if (lower != "data" && lower != "www") || parent == dir {
+		if (lower != "data" && lower != "www" && !strings.HasSuffix(lower, "_data")) || parent == dir {
 			break
 		}
 		dir = parent

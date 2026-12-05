@@ -34,6 +34,11 @@ func ExtractorSchema(name string) ConfigSchema {
 			{Key: formats.OptWolfRepackMode, Label: "Reempacotar Data.wolf", Type: "bool", Default: "false",
 				Help: "false grava os arquivos traduzidos soltos em Data/; true também gera Data/Data.wolf."},
 		}}
+	case "antoolkit":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptUnitySlot, Label: "Slot de idioma (.tjson)", Type: "text", Default: "es",
+				Help: "Slot nativo usado pelo jogo: es, ru, ja ou zh-CN (padrão: es para PT/ES)."},
+		}}
 	}
 	return ConfigSchema{}
 }
