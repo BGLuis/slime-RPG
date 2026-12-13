@@ -19,6 +19,11 @@ var (
 const (
 	fieldIntStart    = 0x03E8
 	fieldStringStart = 0x07D0
+
+	// databasePacked é a versão do WOLF RPG 3.5, que guarda o corpo em LZ4.
+	databasePacked = 0xC4
+	// typeHasLabel em Unknown1 indica um tipo que traz um texto antes das colunas.
+	typeHasLabel = 0x0001D4C0
 )
 
 // WolfDatabase é um banco de dados do WOLF RPG (DataBase.dat, CDataBase.dat,
@@ -32,6 +37,10 @@ type WolfDatabase struct {
 	EngineVersion  byte
 	Types          []*WolfDatabaseType
 	LastTerminator byte
+
+	// proHeader é o cabeçalho de proteção do editor Pro 3.5, guardado para que
+	// Save devolva o arquivo na forma que o jogo espera.
+	proHeader []byte
 }
 
 // WolfDatabaseType é uma tabela do banco.
@@ -39,6 +48,7 @@ type WolfDatabaseType struct {
 	Name        string
 	Description string
 	Unknown1    uint32
+	Label       string
 	Fields      []*WolfDatabaseField
 	Data        []*WolfDatabaseData
 }
@@ -64,10 +74,14 @@ type WolfDatabaseData struct {
 // LoadWolfDatabase lê o .dat (descriptografando o formato v1 se preciso) e, se
 // houver, o .project com os nomes do esquema.
 func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
-	if bytes.HasPrefix(dat, []byte("\x00W\x00\x00OLUFM\x00")) && len(dat) > 10 && (dat[10] == 0xC4 || dat[10] == 0xCC) {
+	db := &WolfDatabase{}
+	if isProV3(dat) {
+		dat, db.proHeader = proUnprotect(dat, proDatabase)
+		project = proProject(project)
+	}
+	if bytes.HasPrefix(dat, []byte("\x00W\x00\x00OLUFM\x00")) && len(dat) > 10 && dat[10] == 0xCC {
 		return nil, fmt.Errorf("database: %w", ErrProProtected)
 	}
-	db := &WolfDatabase{}
 	db.HasLeadingZero = bytes.HasPrefix(dat, append([]byte{0}, databaseMagic...))
 	if !bytes.HasPrefix(dat, databaseMagic) && !db.HasLeadingZero {
 		if len(dat) < 10 {
@@ -102,6 +116,13 @@ func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
 	if db.EngineVersion, err = c.ReadU1(); err != nil {
 		return nil, err
 	}
+	if db.EngineVersion == databasePacked {
+		body, err := unpackBody(c.Rest())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidDatabase, err)
+		}
+		c = NewReaderCoder(body, db.IsUTF8)
+	}
 	numTypes, err := c.ReadU4()
 	if err != nil {
 		return nil, err
@@ -129,6 +150,14 @@ func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
 		if err != nil {
 			return nil, err
 		}
+		if t.Unknown1 == typeHasLabel {
+			if t.Label, err = c.ReadString(); err != nil {
+				return nil, err
+			}
+		}
+		if int(fieldsSize) > c.r.Len()/4 {
+			return nil, ErrUnexpectedEOF
+		}
 		for i := len(t.Fields); i < int(fieldsSize); i++ {
 			t.Fields = append(t.Fields, &WolfDatabaseField{Name: fmt.Sprintf("Field_%d", i)})
 		}
@@ -141,6 +170,9 @@ func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
 		dataSize, err := c.ReadU4()
 		if err != nil {
 			return nil, err
+		}
+		if int64(dataSize) > c.r.Size() {
+			return nil, ErrUnexpectedEOF
 		}
 		for i := len(t.Data); i < int(dataSize); i++ {
 			t.Data = append(t.Data, &WolfDatabaseData{Name: fmt.Sprintf("Data_%d", i)})
@@ -238,21 +270,27 @@ func mustU4(c *WolfFileCoder) uint32 {
 	return v
 }
 
-// Save serializa o .dat (sempre sem criptografia, como a versão Python).
+// Save serializa o .dat. A criptografia das versões antigas não é refeita (como
+// na versão Python); a proteção do editor Pro 3.5 é, porque o jogo a exige.
 func (db *WolfDatabase) Save() []byte {
-	c := NewWriterCoder(db.IsUTF8)
+	head := NewWriterCoder(db.IsUTF8)
 	if db.HasLeadingZero {
-		c.WriteU1(0)
+		head.WriteU1(0)
 	}
-	c.WriteBytes(databaseMagic)
-	c.WriteU1(db.EncodingType)
-	c.WriteBytes(databaseMagicNext)
-	c.WriteU1(db.EngineVersion)
+	head.WriteBytes(databaseMagic)
+	head.WriteU1(db.EncodingType)
+	head.WriteBytes(databaseMagicNext)
+	head.WriteU1(db.EngineVersion)
+
+	c := NewWriterCoder(db.IsUTF8)
 	c.WriteU4(uint32(len(db.Types)))
 	for _, t := range db.Types {
 		c.WriteBytes(typeSeparator)
 		c.WriteU4(t.Unknown1)
 		c.WriteU4(uint32(len(t.Fields)))
+		if t.Unknown1 == typeHasLabel {
+			c.WriteString(t.Label)
+		}
 		for _, f := range t.Fields {
 			c.WriteU4(f.IndexInfo)
 		}
@@ -267,7 +305,16 @@ func (db *WolfDatabase) Save() []byte {
 		}
 	}
 	c.WriteU1(db.LastTerminator)
-	return c.Bytes()
+
+	body := c.Bytes()
+	if db.EngineVersion == databasePacked {
+		body = packBody(body)
+	}
+	out := append(head.Bytes(), body...)
+	if db.proHeader != nil {
+		out = proProtect(out, db.proHeader, proDatabase)
+	}
+	return out
 }
 
 var gameDatMagic = []byte("W\x00\x00OL\x00FM")
@@ -287,11 +334,17 @@ type WolfGameDat struct {
 	HeroGraphic    string
 	ExtraStrings   []string
 	Rest           []byte
+
+	// proHeader é o cabeçalho de proteção do editor Pro 3.5, guardado para Save.
+	proHeader []byte
 }
 
 // LoadWolfGameDat lê o Game.dat; devolve ErrInvalidDatabase se a assinatura não bater.
 func LoadWolfGameDat(data []byte) (*WolfGameDat, error) {
 	g := &WolfGameDat{Serial: "0000-0000", Subfonts: []string{"", "", ""}}
+	if isProV3(data) {
+		data, g.proHeader = proUnprotect(data, proGameDat)
+	}
 	g.HasLeadingZero = bytes.HasPrefix(data, append([]byte{0}, gameDatMagic...))
 	c := NewReaderCoder(data, false)
 	if g.HasLeadingZero {
@@ -391,10 +444,19 @@ func (g *WolfGameDat) Save() []byte {
 
 	if len(g.Rest) >= 4 {
 		after := g.Rest[4:]
-		c.WriteU4(uint32(c.Len() + 4 + len(after)))
+		size := c.Len() + 4 + len(after)
+		if g.proHeader != nil {
+			// Com a proteção o campo conta o arquivo protegido menos um byte.
+			size += proHeaderSize - len(proGameDat.magic) - 1
+		}
+		c.WriteU4(uint32(size))
 		c.WriteBytes(after)
 	} else {
 		c.WriteBytes(g.Rest)
 	}
-	return c.Bytes()
+	out := c.Bytes()
+	if g.proHeader != nil {
+		out = proProtect(out, g.proHeader, proGameDat)
+	}
+	return out
 }

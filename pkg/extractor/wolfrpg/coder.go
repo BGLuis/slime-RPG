@@ -24,6 +24,9 @@ type WolfFileCoder struct {
 	buf    *bytes.Buffer
 	r      *bytes.Reader
 	IsUTF8 bool
+	// V35 indica o formato do WOLF RPG 3.5, em que cada comando termina com um
+	// bloco extra de bytes.
+	V35 bool
 }
 
 // NewReaderCoder cria um coder para leitura a partir de bytes.

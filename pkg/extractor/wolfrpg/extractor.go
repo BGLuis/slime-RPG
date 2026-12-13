@@ -3,7 +3,6 @@ package wolfrpg
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BGLuis/slime-rpg/pkg/langcode"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 )
 
@@ -34,8 +34,8 @@ type Extractor struct {
 	// arquivos traduzidos, além dos arquivos soltos.
 	RepackMode bool
 
-	lookupOnce  sync.Once
-	lookupTypes map[string]bool
+	scanOnce sync.Once
+	scan     gameScan
 }
 
 func NewExtractor() *Extractor {
@@ -100,6 +100,8 @@ type textSlot struct {
 	id   string
 	text string
 	kind model.SegmentKind
+	// lang é o idioma do bloco em arquivos de texto com um bloco por idioma.
+	lang string
 	ctx  map[string]any
 	set  func(string)
 }
@@ -112,9 +114,18 @@ func (e *Extractor) Extract(filePath string, data []byte, srcLang string) ([]*mo
 		return nil, err
 	}
 
+	// Com o idioma de origem presente no arquivo, os blocos dos outros idiomas
+	// ficam como estão: traduzi-los custaria várias vezes mais e passaria coreano
+	// ou chinês ao tradutor como se fosse a origem.
+	source := langcode.Normalize(srcLang)
+	onlySource := doc.langs[source]
+
 	var segments []*model.Segment
 	doc.walk(func(s textSlot) {
-		if !IsTranslatable(s.text) {
+		if onlySource && s.lang != "" && s.lang != source {
+			return
+		}
+		if !IsTranslatable(s.text) || !inSourceLanguage(s.text, source) {
 			return
 		}
 		ctx := s.ctx
@@ -168,8 +179,10 @@ func (e *Extractor) Inject(filePath string, originalData []byte, segments []*mod
 // ordem estável (Extract e Inject geram os mesmos IDs) e save o serializa.
 type document struct {
 	utf8 bool
-	walk func(fn func(textSlot))
-	save func() []byte
+	// langs são os idiomas dos blocos de um arquivo de texto multi-idioma.
+	langs map[string]bool
+	walk  func(fn func(textSlot))
+	save  func() []byte
 }
 
 func (e *Extractor) open(filePath string, data []byte) (*document, error) {
@@ -181,6 +194,7 @@ func (e *Extractor) open(filePath string, data []byte) (*document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse wolf map %s: %w", base, err)
 		}
+		keys := &e.scanGame().keys
 		return &document{
 			utf8: m.IsUTF8,
 			walk: func(fn func(textSlot)) {
@@ -188,7 +202,7 @@ func (e *Extractor) open(filePath string, data []byte) (*document, error) {
 					for _, page := range ev.Pages {
 						for cmdIdx, cmd := range page.Commands {
 							walkCommand(fmt.Sprintf("ev:%d/p:%d/cmd:%d", ev.ID, page.ID, cmdIdx), cmd,
-								map[string]any{"event_id": ev.ID, "page_id": page.ID, "cmd_idx": cmdIdx}, fn)
+								map[string]any{"event_id": ev.ID, "page_id": page.ID, "cmd_idx": cmdIdx}, keys, fn)
 						}
 					}
 				}
@@ -207,13 +221,14 @@ func (e *Extractor) open(filePath string, data []byte) (*document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse %s: %w", base, err)
 		}
+		keys := &e.scanGame().keys
 		return &document{
 			utf8: ce.IsUTF8,
 			walk: func(fn func(textSlot)) {
 				for _, ev := range ce.Events {
 					for cmdIdx, cmd := range ev.Commands {
 						walkCommand(fmt.Sprintf("ce:%d/cmd:%d", ev.ID, cmdIdx), cmd,
-							map[string]any{"common_event": ev.ID, "cmd_idx": cmdIdx}, fn)
+							map[string]any{"common_event": ev.ID, "cmd_idx": cmdIdx}, keys, fn)
 					}
 				}
 			},
@@ -225,17 +240,21 @@ func (e *Extractor) open(filePath string, data []byte) (*document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse %s: %w", base, err)
 		}
-		lookup := e.nameLookupTypes()
+		scan := e.scanGame()
 		return &document{
 			utf8: db.IsUTF8,
 			walk: func(fn func(textSlot)) {
 				for tIdx, t := range db.Types {
 					// O jogo busca dados pelo nome (ex.: tipo Costume 'Hair 1'); como o
 					// nome do dado não é traduzido, o valor igual a ele também não pode ser.
-					keepsNames := lookup == nil || lookup[t.Name]
+					keepsNames := scan.lookupTypes == nil || scan.lookupTypes[t.Name]
+					fileKeys := assetColumns(t, scan.assets)
 					for dIdx, d := range t.Data {
 						for sIdx, val := range d.StringValues {
 							if keepsNames && val == d.Name {
+								continue
+							}
+							if fileKeys[sIdx] || scan.keys.matches(val, false) {
 								continue
 							}
 							fn(textSlot{
@@ -284,7 +303,7 @@ func (e *Extractor) open(filePath string, data []byte) (*document, error) {
 }
 
 // walkCommand emite as strings traduzíveis de um comando de evento.
-func walkCommand(prefix string, cmd *WolfCommand, base map[string]any, fn func(textSlot)) {
+func walkCommand(prefix string, cmd *WolfCommand, base map[string]any, keys *logicKeys, fn func(textSlot)) {
 	kind := model.KindDialogue
 	switch cmd.CID {
 	case CodeShowChoices:
@@ -292,7 +311,15 @@ func walkCommand(prefix string, cmd *WolfCommand, base map[string]any, fn func(t
 	case CodePicture:
 		kind = model.KindMenu
 	}
+	// Mensagens, escolhas e texto de Picture vão direto para a tela. Já uma string
+	// atribuída a variável ou passada a um evento comum pode ser a palavra-chave que
+	// uma condição compara ou um pedaço do nome de um arquivo.
+	callArg := cmd.CID == CodeCallCommonEvent || cmd.CID == CodeCallCommonByName
+	mayBeKey := callArg || cmd.CID == CodeSetString
 	for _, sIdx := range translatableArgs(cmd) {
+		if mayBeKey && (keys.matches(cmd.StringArgs[sIdx], callArg) || keys.isPath(cmd.StringArgs[sIdx])) {
+			continue
+		}
 		ctx := make(map[string]any, len(base)+1)
 		for k, v := range base {
 			ctx[k] = v
@@ -351,78 +378,6 @@ func (e *Extractor) project(filePath string) []byte {
 		return nil
 	}
 	return data
-}
-
-// nameLookupTypes devolve os tipos de banco que os eventos consultam pelo nome
-// literal do dado (comando 250 com nome de tipo e de dado). Devolve nil quando não
-// é possível ter certeza; aí todos os tipos preservam os nomes.
-func (e *Extractor) nameLookupTypes() map[string]bool {
-	e.lookupOnce.Do(func() {
-		if e.Dir == "" {
-			return
-		}
-		found := map[string]bool{}
-		scanned := 0
-		scan := func(cmds []*WolfCommand) {
-			for _, cmd := range cmds {
-				if cmd.CID == CodeDatabase && len(cmd.StringArgs) >= 3 && cmd.StringArgs[1] != "" && cmd.StringArgs[2] != "" {
-					found[cmd.StringArgs[1]] = true
-				}
-			}
-		}
-		type source struct {
-			name string
-			read func() ([]byte, error)
-		}
-		var sources []source
-		_ = filepath.WalkDir(e.Dir, func(path string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				sources = append(sources, source{strings.ToLower(d.Name()), func() ([]byte, error) { return os.ReadFile(path) }})
-			}
-			return nil
-		})
-		if e.Packed != nil {
-			for _, rel := range e.Packed.Pending() {
-				sources = append(sources, source{strings.ToLower(filepath.Base(rel)), func() ([]byte, error) { return e.Packed.Read(rel) }})
-			}
-		}
-		failed := false
-		for _, src := range sources {
-			switch {
-			case src.name == "commonevent.dat":
-				data, err := src.read()
-				ce, perr := LoadWolfCommonEvents(data)
-				if err != nil || perr != nil {
-					failed = true
-				} else {
-					scanned++
-					for _, ev := range ce.Events {
-						scan(ev.Commands)
-					}
-				}
-			case strings.HasSuffix(src.name, ".mps"):
-				data, err := src.read()
-				m, perr := LoadWolfMap(data)
-				if err != nil || perr != nil {
-					failed = true
-				} else {
-					scanned++
-					for _, ev := range m.Events {
-						for _, p := range ev.Pages {
-							scan(p.Commands)
-						}
-					}
-				}
-			}
-			if failed {
-				break
-			}
-		}
-		if !failed && scanned > 0 {
-			e.lookupTypes = found
-		}
-	})
-	return e.lookupTypes
 }
 
 const rubyPart = `(?:(?:\\[A-Za-z]+\[[^\]]*\])|[^,\]])+`

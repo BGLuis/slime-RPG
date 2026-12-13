@@ -68,6 +68,8 @@ type WolfCommand struct {
 	StringArgs []string
 	Indent     byte
 	MoveData   *WolfMoveData
+	// V35Extra é o bloco que fecha o comando no formato 3.5 (conteúdo desconhecido).
+	V35Extra []byte
 }
 
 func readWolfCommand(coder *WolfFileCoder) (*WolfCommand, error) {
@@ -148,12 +150,24 @@ func readWolfCommand(coder *WolfFileCoder) (*WolfCommand, error) {
 		return nil, fmt.Errorf("unexpected command terminator: %d", terminator)
 	}
 
+	var extra []byte
+	if coder.V35 {
+		size, err := coder.ReadU1()
+		if err != nil {
+			return nil, err
+		}
+		if extra, err = coder.ReadBytes(int(size)); err != nil {
+			return nil, err
+		}
+	}
+
 	return &WolfCommand{
 		CID:        WolfEventCode(cidRaw),
 		Args:       args,
 		StringArgs: stringArgs,
 		Indent:     indent,
 		MoveData:   moveData,
+		V35Extra:   extra,
 	}, nil
 }
 
@@ -183,6 +197,10 @@ func writeWolfCommand(coder *WolfFileCoder, cmd *WolfCommand) {
 		}
 	} else {
 		coder.WriteTerminator(0)
+	}
+	if coder.V35 {
+		coder.WriteU1(byte(len(cmd.V35Extra)))
+		coder.WriteBytes(cmd.V35Extra)
 	}
 }
 
@@ -439,7 +457,13 @@ type WolfMap struct {
 	Tiles        []byte
 	Events       []*WolfMapEvent
 	IsCompressed bool
+	// A partir de mapV35 o cabeçalho traz um campo desconhecido e o número de
+	// camadas de tiles, que antes era sempre 3.
+	Unknown35 uint32
+	Layers    uint32
 }
+
+const mapV35 = 0x67
 
 // LoadWolfMap carrega e analisa um mapa .mps, suportando compressão LZ4 transparente.
 func LoadWolfMap(data []byte) (*WolfMap, error) {
@@ -495,6 +519,16 @@ func LoadWolfMap(data []byte) (*WolfMap, error) {
 	if _, err = coder.ReadU4(); err != nil { // event_count
 		return nil, err
 	}
+	m.Layers = 3
+	if m.Attributes >= mapV35 {
+		if m.Unknown35, err = coder.ReadU4(); err != nil {
+			return nil, err
+		}
+		if m.Layers, err = coder.ReadU4(); err != nil {
+			return nil, err
+		}
+		coder.V35 = true
+	}
 
 	if m.EncodingType != 0 {
 		val, err := coder.ReadU4()
@@ -509,7 +543,7 @@ func LoadWolfMap(data []byte) (*WolfMap, error) {
 	}
 
 	if !m.NoTiles {
-		tilesLen := int(m.Width * m.Height * 3 * 4)
+		tilesLen := int(m.Width * m.Height * m.Layers * 4)
 		if m.Tiles, err = coder.ReadBytes(tilesLen); err != nil {
 			return nil, err
 		}
@@ -558,6 +592,11 @@ func (m *WolfMap) Save() ([]byte, error) {
 		bodyCoder.WriteU4(m.Width)
 		bodyCoder.WriteU4(m.Height)
 		bodyCoder.WriteU4(uint32(len(m.Events)))
+		if m.Attributes >= mapV35 {
+			bodyCoder.WriteU4(m.Unknown35)
+			bodyCoder.WriteU4(m.Layers)
+			bodyCoder.V35 = true
+		}
 
 		if m.EncodingType != 0 && m.NoTiles {
 			bodyCoder.WriteU4(0xFFFFFFFF)

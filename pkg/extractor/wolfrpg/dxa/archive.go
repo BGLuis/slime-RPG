@@ -10,6 +10,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/text/encoding/japanese"
@@ -69,6 +70,7 @@ type Entry struct {
 	Size int64
 
 	key        []byte
+	tableOff   uint64 // posição do registro na tabela de arquivos
 	dataStart  uint64
 	dataSize   uint64
 	pressSize  uint64
@@ -91,6 +93,9 @@ type Archive struct {
 	pass2    *posKey // XOR por posição dos dados de cada entrada
 	patches  []patch // trechos já decifrados pelo AES (início e tabelas)
 
+	cryptVersion int
+	pwd, proKey  []byte // senha do cabeçalho e 4 bytes da chave do editor Pro
+
 	nameTable, fileTable, dirTable []byte
 }
 
@@ -100,7 +105,8 @@ type patch struct {
 }
 
 // Open abre um contêiner. keyString é a chave textual do jogo; nil usa a padrão
-// do DxLib e, nas versões novas de criptografia, a conhecida da versão.
+// do DxLib e, nas versões novas de criptografia, a conhecida da versão ou, nos
+// jogos do editor Pro, a do arquivo de chave que fica ao lado do contêiner.
 func Open(path string, keyString []byte) (*Archive, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -209,29 +215,53 @@ func (a *Archive) setupNewCrypt(raw []byte, version int, keyString []byte) ([]by
 	if key == nil && keyString != nil && !bytes.Equal(keyString, defaultKey) {
 		key = keyString
 	}
-	if key == nil {
+	if key == nil && version >= 1010 {
+		key = findProKey(filepath.Dir(a.f.Name()))
+	}
+	name, _, _ := bytes.Cut(key, []byte{0})
+	var proKey []byte
+	switch {
+	case version >= 1010:
+		// No editor Pro a chave traz 4 bytes depois do terminador.
+		off := min(len(name), maxKeyString) + 1
+		if len(key) < off+4 {
+			return nil, fmt.Errorf("%w: encryption version %#x needs the game's key file (Game.wolf) next to the archive", ErrUnsupported, version)
+		}
+		proKey = key[off : off+4]
+	case key == nil:
 		return nil, fmt.Errorf("%w: encryption version %#x without a known key", ErrUnsupported, version)
 	}
-	key, _, _ = bytes.Cut(key, []byte{0})
 
 	scrambled := bytes.Clone(raw)
-	scrambleHeader(scrambled, pwd)
+	scrambleHeader(scrambled, pwd, version)
 	var err error
 	if a.head, err = parseHeader(scrambled); err != nil {
 		return nil, err
 	}
 	nts := int64(a.head.nameTableStart)
-	if nts < headerSize+0x400 || nts >= a.size {
+	if nts < headerSize || nts >= a.size {
 		return nil, errCorrupt
 	}
+	bodySize := int64(0x400)
+	if isV35(version) {
+		bodySize = v35BodySize(a.size, pwd, proKey, version)
+	}
 
-	a.pass1 = newPosKey(pwd, key, true)
-	a.pass2 = newPosKey(pwd, key, false)
-	aes := newAESCTR(pwd)
+	a.cryptVersion, a.pwd, a.proKey = version, pwd, proKey
+	a.pass1 = newPosKey(pwd, name, nil, true, version)
+	a.pass2 = newPosKey(pwd, name, proKey, false, version)
+	aes := newAESCTR(pwd, proKey, version)
 
-	start := a.readRaw(headerSize, 0x400)
+	start := a.readRaw(headerSize, int(bodySize))
 	aes.xor(start)
+	// O fluxo avança o trecho inteiro mesmo quando o arquivo acaba antes dele.
+	aes.xor(make([]byte, int(bodySize)-len(start)))
 	tail := a.readRaw(nts, int(a.size-nts))
+	// Num contêiner pequeno o trecho inicial alcança as tabelas, que passam pelo
+	// AES duas vezes.
+	if overlap := headerSize + int64(len(start)) - nts; overlap > 0 {
+		copy(tail, start[nts-headerSize:])
+	}
 	aes.xor(tail)
 	a.patches = []patch{{headerSize, start}, {nts, tail}}
 	return bytes.Clone(tail), nil
@@ -385,7 +415,7 @@ func (a *Archive) walk(dirAddr uint64, prefix string, depth int, keyString []byt
 			return err
 		}
 		e := &Entry{
-			Path: prefix + nm, Size: int64(fh[6]),
+			Path: prefix + nm, Size: int64(fh[6]), tableOff: headAddr + i*72,
 			dataStart: a.head.dataStart + fh[5], dataSize: fh[6], pressSize: fh[7], huffSize: fh[8],
 			compressed: fh[7] != none, huffman: fh[8] != none,
 		}
@@ -410,8 +440,17 @@ func (a *Archive) conv(e *Entry, data []byte, position uint64) {
 	}
 }
 
+// unpackNotice é o aviso que o editor Pro grava, dentro do contêiner, antes do
+// conteúdo dos arquivos de dados principais. Não faz parte do arquivo.
+var unpackNotice = []byte("Extracting data from encrypted files violates the guidelines.\x00")
+
 // Read devolve o conteúdo descomprimido da entrada.
 func (a *Archive) Read(e *Entry) ([]byte, error) {
+	data, err := a.read(e)
+	return bytes.TrimPrefix(data, unpackNotice), err
+}
+
+func (a *Archive) read(e *Entry) ([]byte, error) {
 	if e.dataSize == 0 {
 		return []byte{}, nil
 	}

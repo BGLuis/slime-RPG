@@ -1,10 +1,12 @@
 package wolfrpg
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,11 +28,17 @@ type packedRef struct {
 	entry   *dxa.Entry
 }
 
+type packedArchive struct {
+	*dxa.Archive
+	rel  string // caminho do contêiner relativo à raiz do jogo, com '/'
+	base string // pasta a que as entradas pertencem, idem
+}
+
 // Packed reúne os contêineres .wolf de um jogo. Os arquivos continuam dentro
 // dos contêineres: são lidos sob demanda e nada é gravado na pasta do jogo.
 type Packed struct {
 	root     string
-	archives []*dxa.Archive
+	archives []packedArchive
 	files    map[string]packedRef // rel (relativo à raiz do jogo, com '/') -> entrada
 }
 
@@ -50,7 +58,7 @@ func OpenPacked(root string, dirs []string) (*Packed, error) {
 				}
 				return nil
 			}
-			if strings.EqualFold(filepath.Ext(path), ".wolf") && !isMediaContainer(d.Name()) {
+			if strings.EqualFold(filepath.Ext(path), ".wolf") && !isMediaContainer(d.Name()) && !dxa.IsProKeyFile(path) {
 				found = append(found, path)
 			}
 			return nil
@@ -65,7 +73,7 @@ func OpenPacked(root string, dirs []string) (*Packed, error) {
 			p.Close()
 			return nil, fmt.Errorf("failed to open WOLF archive %s: %w", filepath.Base(path), err)
 		}
-		p.archives = append(p.archives, a)
+		p.archives = append(p.archives, packedArchive{Archive: a})
 
 		dest := filepath.Dir(path)
 		if stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)); !strings.EqualFold(stem, "data") {
@@ -76,6 +84,9 @@ func OpenPacked(root string, dirs []string) (*Packed, error) {
 			p.Close()
 			return nil, fmt.Errorf("WOLF archive %s lies outside the game folder", path)
 		}
+		rel, _ := filepath.Rel(root, path)
+		last := &p.archives[len(p.archives)-1]
+		last.rel, last.base = filepath.ToSlash(rel), filepath.ToSlash(base)
 		for _, e := range a.Entries {
 			rel := filepath.ToSlash(filepath.Join(base, filepath.FromSlash(e.Path)))
 			if _, taken := p.files[rel]; !taken {
@@ -103,7 +114,7 @@ func (p *Packed) Close() {
 func (p *Packed) Len() int { return len(p.files) }
 
 // Pending lista os arquivos que existem só dentro dos contêineres: os que já
-// têm uma versão solta na pasta do jogo têm prioridade, como na engine.
+// têm uma versão solta na pasta do jogo são lidos dela.
 func (p *Packed) Pending() []string {
 	var rels []string
 	for rel := range p.files {
@@ -122,6 +133,54 @@ func (p *Packed) Read(rel string) ([]byte, error) {
 		return nil, fs.ErrNotExist
 	}
 	return ref.archive.Read(ref.entry)
+}
+
+// Rebuild regrava em overlayDir (que espelha a raiz do jogo) cada contêiner
+// cujo conteúdo difere dos arquivos soltos: os traduzidos em overlayDir e, na
+// falta deles, os que já estão na pasta do jogo. Enquanto o contêiner existe o
+// motor lê dele e ignora o arquivo solto ao lado; no editor Pro, nem sem o
+// contêiner ele aceita os arquivos de dados soltos. Contêineres que dxa não
+// sabe regravar ficam como estão.
+func (p *Packed) Rebuild(overlayDir string) error {
+	for _, a := range p.archives {
+		if !a.Rewritable() {
+			continue
+		}
+		replace := map[string][]byte{}
+		for _, e := range a.Entries {
+			rel := filepath.FromSlash(path.Join(a.base, e.Path))
+			data, err := os.ReadFile(filepath.Join(overlayDir, rel))
+			if err != nil {
+				data, err = os.ReadFile(filepath.Join(p.root, rel))
+			}
+			if err != nil {
+				continue
+			}
+			if inside, err := a.Read(e); err != nil || !bytes.Equal(inside, data) {
+				replace[e.Path] = data
+			}
+		}
+		if len(replace) == 0 {
+			continue
+		}
+		out := filepath.Join(overlayDir, filepath.FromSlash(a.rel))
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return err
+		}
+		f, err := os.Create(out)
+		if err != nil {
+			return err
+		}
+		err = a.Rewrite(f, replace)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(out)
+			return fmt.Errorf("failed to rebuild WOLF archive %s: %w", a.rel, err)
+		}
+	}
+	return nil
 }
 
 // Repack grava em outPath um único Data.wolf com o conteúdo de dataDir (relativo
