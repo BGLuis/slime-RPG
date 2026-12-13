@@ -90,10 +90,27 @@ func (p *Plan) Repack(processDir string) (string, error) {
 	return rel, p.packed.Repack(p.dataRel, processDir, filepath.Join(processDir, filepath.FromSlash(rel)))
 }
 
+// Rebuild regrava em processDir os contêineres .wolf cujos arquivos foram
+// traduzidos lá: é do contêiner que o motor do WOLF RPG lê.
+func (p *Plan) Rebuild(processDir string) error {
+	if p.packed == nil {
+		return nil
+	}
+	return p.packed.Rebuild(processDir)
+}
+
 // Includes indica se o arquivo faz parte do plano.
 func (p *Plan) Includes(rel string) bool {
 	_, found := slices.BinarySearchFunc(p.Files, rel, func(f File, r string) int { return strings.Compare(f.Rel, r) })
 	return found
+}
+
+// BackupByCopy indica os arquivos de que o backup precisa de cópia própria em
+// vez de hardlink: os do plano, que a tradução reescreve, e, num jogo WOLF RPG,
+// todos. O motor dele deixa de ler os arquivos que têm mais de um link: recusa
+// os contêineres .wolf e trava ao carregar o save de sistema.
+func (p *Plan) BackupByCopy(rel string) bool {
+	return p.wolf != nil || p.Includes(rel)
 }
 
 // Chaves de opções dos extratores (job.Config.ExtractorOptions).

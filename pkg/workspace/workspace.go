@@ -121,6 +121,8 @@ func (w *Workspace) CreateBackup(backupDir string) error {
 // (os que serão traduzidos) recebem cópia independente; os demais, hardlink.
 // Arquivos já presentes no backup nunca são sobrescritos: numa segunda tradução
 // in-place a entrada já contém texto traduzido, e o backup é o único original.
+// A exceção é o hardlink de um arquivo aceito por copyFilter, deixado por um
+// backup anterior: como ainda é o mesmo arquivo da entrada, vira cópia.
 func (w *Workspace) EnsureBackup(backupDir string, copyFilter func(rel string) bool) ([]string, error) {
 	absBackup, err := filepath.Abs(backupDir)
 	if err != nil {
@@ -140,15 +142,19 @@ func (w *Workspace) EnsureBackup(backupDir string, copyFilter func(rel string) b
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		if _, err := os.Lstat(target); err == nil {
-			return nil
-		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
+		byCopy := copyFilter != nil && copyFilter(filepath.ToSlash(rel))
+		if existing, err := os.Lstat(target); err == nil {
+			if byCopy && os.SameFile(existing, info) {
+				return AtomicReplace(path, target)
+			}
+			return nil
+		}
 
-		if copyFilter == nil || !copyFilter(filepath.ToSlash(rel)) {
+		if !byCopy {
 			if os.Link(path, target) == nil {
 				created = append(created, rel)
 				return nil

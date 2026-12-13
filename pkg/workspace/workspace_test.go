@@ -295,3 +295,38 @@ func TestEnsureBackupCopiesTranslatableAndLinksMedia(t *testing.T) {
 		t.Error("mídia deveria ser hardlink para não ocupar espaço")
 	}
 }
+
+// Um backup feito antes de o arquivo precisar de cópia deixou um hardlink: como
+// ele ainda é o mesmo arquivo da entrada, passa a ser uma cópia independente.
+func TestEnsureBackupTurnsLeftoverHardlinkIntoACopy(t *testing.T) {
+	input := t.TempDir()
+	writeFile(t, filepath.Join(input, "Data", "BGM.wolf"), "contêiner")
+	writeFile(t, filepath.Join(input, "Data", "titulo.png"), "png")
+	backup := filepath.Join(t.TempDir(), "backup")
+	if _, err := newWorkspace(t, input, "").EnsureBackup(backup, nil); err != nil {
+		t.Fatal(err)
+	}
+	same := func(rel string) bool {
+		a, _ := os.Stat(filepath.Join(input, rel))
+		b, _ := os.Stat(filepath.Join(backup, rel))
+		return os.SameFile(a, b)
+	}
+	container, image := filepath.Join("Data", "BGM.wolf"), filepath.Join("Data", "titulo.png")
+	if !same(container) {
+		t.Skip("o sistema de arquivos não criou hardlink")
+	}
+
+	created, err := newWorkspace(t, input, "").EnsureBackup(backup, func(rel string) bool { return filepath.Ext(rel) == ".wolf" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same(container) {
+		t.Error("o contêiner do backup continua sendo o mesmo arquivo da entrada")
+	}
+	if got := readFile(t, filepath.Join(backup, container)); got != "contêiner" {
+		t.Errorf("conteúdo do backup = %q", got)
+	}
+	if !same(image) || len(created) != 0 {
+		t.Errorf("o que não precisa de cópia continua como estava (novos no backup: %v)", created)
+	}
+}

@@ -520,7 +520,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	if j.cfg.BackupEnabled {
 		j.setPhase(event.PhasePrescan, "Criando backup dos arquivos originais...")
 		backupDir = j.backupDirFor(plan)
-		if _, err := ws.EnsureBackup(backupDir, plan.Includes); err != nil {
+		if _, err := ws.EnsureBackup(backupDir, plan.BackupByCopy); err != nil {
 			return fmt.Errorf("failed to create backup at %s: %w", backupDir, err)
 		}
 	}
@@ -1027,9 +1027,16 @@ func (j *Job) untranslated(s *model.Segment) bool {
 	return strings.TrimSpace(s.Target()) == strings.TrimSpace(s.Source())
 }
 
-// repack gera o Data.wolf quando o modo de reempacotamento está ligado. Falhar
-// aqui só perde o contêiner: os arquivos soltos traduzidos continuam sendo gravados.
+// repack regrava os contêineres com arquivos traduzidos e gera o Data.wolf
+// quando o modo de reempacotamento está ligado. Falhar aqui só perde o
+// contêiner: os arquivos soltos traduzidos continuam sendo gravados.
 func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) {
+	if err := plan.Rebuild(ws.ProcessDir()); err != nil {
+		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+			Phase:   event.PhaseCommitting,
+			Message: "Aviso: não foi possível regravar um contêiner .wolf: " + err.Error(),
+		})
+	}
 	rel, err := plan.Repack(ws.ProcessDir())
 	if err == nil {
 		return

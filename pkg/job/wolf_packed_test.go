@@ -100,3 +100,73 @@ func TestRunTranslatesPackedWolfGameIntoLooseFiles(t *testing.T) {
 		t.Error("com o título preservado e sem fonte, o Game.dat não deve ser reescrito")
 	}
 }
+
+// Num jogo do editor Pro o motor só lê os dados de dentro do contêiner cifrado
+// e deixa de ler arquivos com hardlink: a tradução volta para o contêiner do
+// jogo e o backup fica com cópias próprias dos originais.
+func TestRunPutsTheTranslationBackInsideTheProContainer(t *testing.T) {
+	game := filepath.Join(t.TempDir(), "Aika")
+	data := filepath.Join(game, "Data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("..", "extractor", "wolfrpg", "testdata", "pro35", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, content := range map[string][]byte{
+		"Game.wolf":              fixture("Game.wolf"),
+		"BasicData.wolf":         fixture("BasicData.wolf"),
+		"BGM.wolf":               []byte("contêiner de mídia"),
+		"../Save/SystemData.sav": []byte("save de sistema"),
+	} {
+		path := filepath.Join(data, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := runJob(t, baseConfig(game), newMemory(t), &fakeProvider{}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	loose, err := os.ReadFile(filepath.Join(data, "BasicData", "CommonEvent.dat"))
+	if err != nil {
+		t.Fatalf("arquivo solto traduzido ausente: %v", err)
+	}
+	a, err := dxa.Open(filepath.Join(data, "BasicData.wolf"), nil)
+	if err != nil {
+		t.Fatalf("o contêiner do jogo deixou de abrir com a chave dele: %v", err)
+	}
+	defer a.Close()
+	inside := map[string][]byte{}
+	for _, e := range a.Entries {
+		inside[e.Path], _ = a.Read(e)
+	}
+	if !bytes.Equal(inside["CommonEvent.dat"], loose) || bytes.Equal(loose, parity(t, "CommonEvent.dat")) {
+		t.Error("o contêiner do jogo deveria conter o CommonEvent.dat traduzido")
+	}
+	if !bytes.Equal(inside["Game.dat"], parity(t, "Game.dat")) {
+		t.Error("os arquivos sem tradução deveriam continuar iguais dentro do contêiner")
+	}
+
+	for _, rel := range []string{"Data/BasicData.wolf", "Data/BGM.wolf", "Data/Game.wolf", "Save/SystemData.sav"} {
+		inGame, _ := os.Stat(filepath.Join(game, filepath.FromSlash(rel)))
+		inBackup, err := os.Stat(filepath.Join(game+"-ja", filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("%s ausente do backup: %v", rel, err)
+		}
+		if os.SameFile(inGame, inBackup) {
+			t.Errorf("%s do backup é hardlink do arquivo do jogo, que o motor deixa de ler", rel)
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(game+"-ja", "Data", "BasicData.wolf")); !bytes.Equal(got, fixture("BasicData.wolf")) {
+		t.Error("o backup deveria guardar o contêiner original")
+	}
+}

@@ -275,3 +275,39 @@ func TestUnityANToolkitPlanAndSlotOption(t *testing.T) {
 		t.Fatalf("plan.Files = %+v", plan.Files)
 	}
 }
+
+// O motor do WOLF RPG deixa de ler os arquivos que têm mais de um link (recusa
+// os contêineres, inclusive os de mídia, e trava no save de sistema): o backup
+// de um jogo dele não pode ter hardlink.
+func TestWolfBackupCopiesEveryFileInsteadOfLinking(t *testing.T) {
+	game := t.TempDir()
+	packWolf(t, game, "BasicData.wolf", map[string][]byte{"CommonEvent.dat": []byte("a")})
+	touch(t, filepath.Join(game, "Data", "BGM.wolf"))
+	det, _ := detector.Detect(game)
+	plan, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	for _, rel := range []string{"Data/BasicData/CommonEvent.dat", "Data/BasicData.wolf", "Data/BGM.wolf", "Save/SystemData.sav"} {
+		if !plan.BackupByCopy(rel) {
+			t.Errorf("%s precisa de cópia própria no backup", rel)
+		}
+	}
+
+	other := t.TempDir()
+	touch(t, filepath.Join(other, "www", "data", "System.json"))
+	touch(t, filepath.Join(other, "www", "js", "rpg_core.js"))
+	det, err = detector.Detect(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rm, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Close()
+	if !rm.BackupByCopy("www/data/System.json") || rm.BackupByCopy("www/img/titulo.png") {
+		t.Error("nos outros motores só o que a tradução reescreve precisa de cópia; a mídia continua em hardlink")
+	}
+}
