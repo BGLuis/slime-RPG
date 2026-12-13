@@ -20,7 +20,7 @@ COMMANDS:
 TRANSLATION OPTIONS:
   -i, --input        Game root folder or file (default: current folder)
   -o, --output       Destination folder (default: the input itself)
-  -e, --extractor    Force the extractor: rpgmaker, wolfrpg, antoolkit, csv, json (default: auto-detect)
+  -e, --extractor    Force the extractor: rpgmaker, wolfrpg, antoolkit, godot, csv, json (default: auto-detect)
   --opt key=value    Extractor option; repeat for several (see EXTRACTOR OPTIONS)
   -t, --translator   Provider: google, deepl, ollama (default: google)
   -s, --source       Source language (default: ja)
@@ -107,11 +107,11 @@ EXAMPLES:
 	"verify_no_meta": "No metadata in %s. Use 'slime adopt' to register the game.\n",
 	"verify_summary": "Summary: %s\n",
 
-	"adopt_usage":    "adopt requires the translated folder, --original and -e/--extractor (rpgmaker, wolfrpg, antoolkit, csv, json).",
+	"adopt_usage":    "adopt requires the translated folder, --original and -e/--extractor (rpgmaker, wolfrpg, antoolkit, godot, csv, json).",
 	"adopt_no_dir":   "Folder does not exist: %s\n",
 	"adopt_saved":    "Metadata written to %s\n  %d file(s) registered: %s\n",
 	"flag_original":  "Folder with the original files",
-	"flag_extractor": "Extractor: rpgmaker, wolfrpg, antoolkit, csv, json",
+	"flag_extractor": "Extractor: rpgmaker, wolfrpg, antoolkit, godot, csv, json",
 	"flag_source":    "Source language",
 	"flag_target":    "Target language",
 
@@ -145,6 +145,7 @@ EXAMPLES:
 	"extractor_rpgmaker":  "rpgmaker (RPG Maker MV/MZ/VX Ace/XP)",
 	"extractor_wolfrpg":   "wolfrpg (Wolf RPG)",
 	"extractor_antoolkit": "antoolkit (Unity ANToolkit .tjson)",
+	"extractor_godot":     "godot (Godot 4 .pck)",
 	"extractor_csv":       "csv (CSV)",
 	"extractor_json":      "json (Json)",
 	"lang_pt":             "Portuguese",

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 )
 
@@ -26,6 +27,7 @@ const (
 	EngineRPGMakerXP     GameEngine = "RPG Maker XP"
 	EngineWolfRPG        GameEngine = "WOLF RPG"
 	EngineUnityANToolkit GameEngine = "Unity (ANToolkit)"
+	EngineGodot          GameEngine = "Godot"
 	EngineCSV            GameEngine = "CSV"
 	EngineJSON           GameEngine = "JSON"
 	EngineUnknown        GameEngine = "Desconhecido"
@@ -226,6 +228,18 @@ func Detect(targetPath string) (*DetectionResult, error) {
 		return res, nil
 	}
 
+	// Detecta Godot 4 (.pck ao lado do executável)
+	if packs := godot.FindPacks(cleanPath); len(packs) > 0 {
+		res.Engine = EngineGodot
+		res.FileCount = len(packs)
+		res.ProbableLang, res.LangDetectionConfidence = "en", 50
+		if sample := godot.SampleText(cleanPath, 64<<10); sample != "" {
+			res.ProbableLang, res.LangDetectionConfidence = languageOf(sample)
+		}
+		res.Description = "Godot · " + filepath.Base(packs[0])
+		return res, nil
+	}
+
 	// Detecta CSVs ou JSONs soltos
 	csvCount := countFiles(cleanPath, ".csv")
 	if csvCount > 0 {
@@ -326,34 +340,40 @@ func sampleLanguage(dir, ext string) (string, int) {
 		return "en", 50
 	}
 
-	cjkCount := 0
-	latinCount := 0
-
+	var sample strings.Builder
 	for _, e := range entries {
 		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ext) {
 			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
 			if err != nil {
 				continue
 			}
-			sample := string(data)
-			if len(sample) > 5000 {
-				sample = sample[:5000]
+			if len(data) > 5000 {
+				data = data[:5000]
 			}
-			for _, r := range sample {
-				if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
-					cjkCount++
-				} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-					latinCount++
-				}
-			}
-			if cjkCount >= 5 || latinCount > 50 {
+			sample.Write(data)
+			cjk, latin := countScripts(sample.String())
+			if cjk >= 5 || latin > 50 {
 				break
 			}
 		}
 	}
+	return languageOf(sample.String())
+}
 
-	if cjkCount >= 5 {
+func languageOf(sample string) (string, int) {
+	if cjk, _ := countScripts(sample); cjk >= 5 {
 		return "ja", 96
 	}
 	return "en", 80
+}
+
+func countScripts(sample string) (cjk, latin int) {
+	for _, r := range sample {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			cjk++
+		} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			latin++
+		}
+	}
+	return cjk, latin
 }

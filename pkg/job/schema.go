@@ -25,6 +25,11 @@ func ExtractorSchema(name string) ConfigSchema {
 			{Key: formats.OptJSONKeys, Label: "Chaves a traduzir", Type: "text",
 				Help: "Nomes separados por vírgula (ex: text,name,description) ou * para todas. Vazio = chaves padrão."},
 		}}
+	case "godot":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptJSONKeys, Label: "Chaves a traduzir", Type: "text",
+				Help: "Nomes separados por vírgula. Vazio = em japonês, chinês, coreano ou russo, todo texto nessa escrita; nos demais idiomas, as chaves padrão do JSON."},
+		}}
 	case "wolfrpg":
 		return ConfigSchema{Fields: []ConfigSchemaField{
 			{Key: formats.OptWolfPreserveTit, Label: "Manter título original", Type: "bool", Default: "true",

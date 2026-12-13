@@ -32,6 +32,7 @@ Principais recursos:
   - **RPG Maker MV / MZ** (`www/data/*.json`, `data/*.json` e `js/plugins.js`)
   - **RPG Maker VX Ace / VX / XP** (`Data/*.rvdata2`, `*.rvdata`, `*.rxdata` via parser Ruby Marshal 4.8 em Go puro)
   - **WOLF RPG Editor** (`Data/BasicData`, mapas `.mps` e arquivos `.wolf`)
+  - **Godot 4** (dados JSON dentro do `.pck` ao lado do executável; o pacote é regravado com a tradução)
   - **Planilhas CSV** (detecção de delimitador, BOM e preservação de CRLF) e **JSON genérico** (ponteiros RFC 6901)
 - **Provedores de tradução**: **Google Translate** (com rotação automática de proxies), **DeepL API** (detecção automática Free e Pro) e **Ollama** (LLMs locais offline com suporte a sinopse do jogo).
 - **Memória de Tradução SQLite**: persistência local em Go puro (`modernc.org/sqlite` com WAL mode e FTS5), importação/exportação TMX, glossário de termos travados e precedência de status (`locked` > `reviewed` > `machine`).

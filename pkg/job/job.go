@@ -1034,7 +1034,7 @@ func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) {
 	if err := plan.Rebuild(ws.ProcessDir()); err != nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhaseCommitting,
-			Message: "Aviso: não foi possível regravar um contêiner .wolf: " + err.Error(),
+			Message: "Aviso: não foi possível regravar um contêiner (.wolf, .pck): " + err.Error(),
 		})
 	}
 	rel, err := plan.Repack(ws.ProcessDir())

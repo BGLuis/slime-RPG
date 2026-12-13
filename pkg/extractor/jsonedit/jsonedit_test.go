@@ -3,6 +3,7 @@ package jsonedit_test
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/jsonedit"
@@ -75,5 +76,29 @@ func TestReplaceStringsIgnoresKeysAndUnknownPointers(t *testing.T) {
 func TestStringsRejectsInvalidJSON(t *testing.T) {
 	if _, err := jsonedit.Strings([]byte(`{"a":`)); err == nil {
 		t.Error("JSON truncado deve falhar")
+	}
+}
+
+func TestReplaceKeysRenamesOnlyTheNamedMembers(t *testing.T) {
+	doc := []byte("\xEF\xBB\xBF{\n  \"祝福\": {\"a/b\": \"祝福\"},\n  \"list\": [{\"加護\": 1}]\n}")
+	keys, err := jsonedit.Keys(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ptrs []string
+	for _, k := range keys {
+		ptrs = append(ptrs, k.Pointer)
+	}
+	if want := []string{"/祝福", "/祝福/a~1b", "/list", "/list/0/加護"}; !slices.Equal(ptrs, want) {
+		t.Fatalf("Keys = %q, want %q", ptrs, want)
+	}
+	out, err := jsonedit.ReplaceKeys(doc, map[string]string{"/祝福": "Bênção", "/list/0/加護": "Proteção \"divina\"", "/nada": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// O valor igual à chave e a formatação ficam como estavam.
+	want := "\xEF\xBB\xBF{\n  \"Bênção\": {\"a/b\": \"祝福\"},\n  \"list\": [{\"Proteção \\\"divina\\\"\": 1}]\n}"
+	if string(out) != want {
+		t.Fatalf("got %s\nwant %s", out, want)
 	}
 }

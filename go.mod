@@ -10,6 +10,7 @@ require (
 	github.com/chromedp/chromedp v0.24.0
 	github.com/dop251/goja v0.0.0-20261122185237-35fdc4b88e39
 	github.com/egoist/mygo v0.7.4
+	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-isatty v0.0.24
 	golang.org/x/text v0.43.0
 	modernc.org/sqlite v1.61.1

@@ -15,6 +15,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/detector"
 	csvx "github.com/BGLuis/slime-rpg/pkg/extractor/csv"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/genericjson"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	rpgjson "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rvdata"
@@ -66,6 +67,7 @@ type Plan struct {
 	packed  *wolfrpg.Packed
 	wolf    *wolfrpg.Extractor
 	dataRel string
+	godot   *godot.Game
 }
 
 // Close libera os contêineres abertos pelo plano.
@@ -73,6 +75,10 @@ func (p *Plan) Close() {
 	if p.packed != nil {
 		p.packed.Close()
 		p.packed = nil
+	}
+	if p.godot != nil {
+		p.godot.Close()
+		p.godot = nil
 	}
 }
 
@@ -90,13 +96,18 @@ func (p *Plan) Repack(processDir string) (string, error) {
 	return rel, p.packed.Repack(p.dataRel, processDir, filepath.Join(processDir, filepath.FromSlash(rel)))
 }
 
-// Rebuild regrava em processDir os contêineres .wolf cujos arquivos foram
-// traduzidos lá: é do contêiner que o motor do WOLF RPG lê.
+// Rebuild regrava em processDir os contêineres (.wolf, .pck) cujos arquivos
+// foram traduzidos lá: é do contêiner que o motor do jogo lê.
 func (p *Plan) Rebuild(processDir string) error {
-	if p.packed == nil {
-		return nil
+	if p.packed != nil {
+		if err := p.packed.Rebuild(processDir); err != nil {
+			return err
+		}
 	}
-	return p.packed.Rebuild(processDir)
+	if p.godot != nil {
+		return p.godot.Rebuild(processDir)
+	}
+	return nil
 }
 
 // Includes indica se o arquivo faz parte do plano.
@@ -227,6 +238,8 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 		return detector.EngineWolfRPG, true
 	case "antoolkit":
 		return detector.EngineUnityANToolkit, true
+	case "godot":
+		return detector.EngineGodot, true
 	case "csv":
 		return detector.EngineCSV, true
 	case "json":
@@ -240,7 +253,7 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 func ForceExtractor(det *detector.DetectionResult, name string) (*detector.DetectionResult, error) {
 	engine, ok := EngineFor(name, det.Engine)
 	if !ok {
-		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, csv or json)", name)
+		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, godot, csv or json)", name)
 	}
 	forced := *det
 	if engine != det.Engine {
@@ -295,6 +308,12 @@ func ForDetection(det *detector.DetectionResult, opts map[string]string) (*Plan,
 	plan := &Plan{Root: det.GamePath, Format: format}
 	if det.Engine == detector.EngineUnityANToolkit {
 		if err := plan.addANToolkit(det, format, opts[OptUnitySlot]); err != nil {
+			return nil, err
+		}
+		return plan, nil
+	}
+	if g, ok := format.(godotFormat); ok {
+		if err := plan.addGodot(g); err != nil {
 			return nil, err
 		}
 		return plan, nil
@@ -367,6 +386,29 @@ func (p *Plan) addANToolkit(det *detector.DetectionResult, format Format, slotOv
 	return nil
 }
 
+// addGodot inclui no plano os JSON e scripts dos pacotes .pck. Eles são lidos de dentro
+// do pacote, a não ser que uma tradução anterior tenha deixado a cópia solta,
+// cujo original está no backup.
+func (p *Plan) addGodot(format godotFormat) error {
+	if !godot.IsGame(p.Root) {
+		return fmt.Errorf("%w: no Godot .pck next to the executable", ErrUnsupported)
+	}
+	g, err := godot.OpenGame(p.Root, format.x.CanHandle)
+	if err != nil {
+		return err
+	}
+	p.godot = g
+	format.x.Reserved = g.Reserved()
+	for _, rel := range g.Files() {
+		f := File{Rel: rel, Format: format}
+		if !g.HasLoose(rel) {
+			f.Read = func() ([]byte, error) { return g.Read(rel) }
+		}
+		p.Files = append(p.Files, f)
+	}
+	return nil
+}
+
 // ForEngine devolve o formato da engine detectada, já configurado com opts.
 func ForEngine(engine detector.GameEngine, opts map[string]string) Format {
 	switch engine {
@@ -381,6 +423,8 @@ func ForEngine(engine detector.GameEngine, opts map[string]string) Format {
 		return wolf{x: x}
 	case detector.EngineUnityANToolkit:
 		return antoolkitFormat{x: unity.NewExtractor()}
+	case detector.EngineGodot:
+		return godotFormat{x: godot.NewExtractor(splitList(opts[OptJSONKeys]))}
 	case detector.EngineCSV:
 		x := csvx.NewCSVExtractor()
 		x.Columns = splitList(opts[OptCSVColumns])
@@ -552,6 +596,19 @@ func (antoolkitFormat) Masker() *masking.Masker {
 	return masking.NewMaskerWith(unity.MaskMatchers()...)
 }
 
+type godotFormat struct{ x *godot.Extractor }
+
+func (godotFormat) Name() string              { return "godot" }
+func (godotFormat) Extensions() []string      { return []string{"json"} }
+func (f godotFormat) Handles(rel string) bool { return f.x.CanHandle(rel) }
+func (f godotFormat) Extract(rel string, data []byte, src, _ string) ([]*model.Segment, error) {
+	return f.x.Extract(rel, data, src)
+}
+func (f godotFormat) Inject(rel string, data []byte, segs []*model.Segment, _, tgt string) ([]byte, error) {
+	return f.x.Inject(rel, data, segs, tgt)
+}
+func (godotFormat) Masker() *masking.Masker { return masking.NewMaskerWith(godot.MaskMatchers()...) }
+
 // ExtensionsFor devolve o nome canônico e as extensões de um extrator da versão
 // Python (files_types), usados ao adotar uma tradução legada.
 func ExtensionsFor(name string) (string, []string) {
@@ -562,6 +619,8 @@ func ExtensionsFor(name string) (string, []string) {
 		return "wolfrpg", []string{"mps", "dat", "project", "txt"}
 	case "antoolkit", "unity", "unityantoolkit":
 		return "antoolkit", []string{"tjson"}
+	case "godot":
+		return "godot", []string{"json"}
 	case "csv":
 		return "csv", []string{"csv"}
 	case "json":

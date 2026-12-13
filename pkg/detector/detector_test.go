@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
 )
 
 func TestDetect_RPGMakerMZ(t *testing.T) {
@@ -142,5 +144,37 @@ func TestDetect_UnityANToolkit(t *testing.T) {
 	}
 	if resFile.Engine != EngineUnityANToolkit {
 		t.Fatalf("Engine(.tjson) = %q, want %q", resFile.Engine, EngineUnityANToolkit)
+	}
+}
+
+func TestDetect_GodotSamplesLanguageInsideThePack(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "HolyKnight")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pck := godottest.Pack(0,
+		godottest.File{Path: "assets/tiles/a.json", Data: []byte(`{"w":16,"h":16,"layer":"floor_layer_main"}`)},
+		godottest.File{Path: "data/story.json", Data: []byte(`{"text":"遠い昔、この地にひとりの魔王がいた。"}`)},
+	)
+	if err := os.WriteFile(filepath.Join(root, "HolyKnight.pck"), pck, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "HolyKnight.exe"), []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Engine != EngineGodot || res.ProbableLang != "ja" {
+		t.Fatalf("Engine = %q, ProbableLang = %q; want Godot, ja", res.Engine, res.ProbableLang)
+	}
+
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "data.pck"), []byte("not a godot pack"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := Detect(other); res.Engine == EngineGodot {
+		t.Fatal("um .pck sem a assinatura GDPC não é jogo Godot")
 	}
 }
