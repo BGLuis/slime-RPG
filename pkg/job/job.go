@@ -669,7 +669,10 @@ func (j *Job) incrementalFiles(plan *formats.Plan, outputDir, backupDir string) 
 	}
 	var files []formats.File
 	for _, f := range plan.Files {
-		if targets[f.Rel] {
+		_, known := meta.Files[f.Rel]
+		// Arquivo lido de dentro de um contêiner só chega ao backup depois de
+		// traduzido: sem registro no metadado, o Verify não tem como vê-lo.
+		if targets[f.Rel] || (f.Read != nil && !known) {
 			files = append(files, f)
 		}
 	}
