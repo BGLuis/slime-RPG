@@ -104,7 +104,7 @@ func (e *MVExtractor) extractPluginsJs(base string, data []byte) ([]*model.Segme
 		if name == "" {
 			name = strconv.Itoa(idx)
 		}
-		w := pluginWalker{base: base, plugin: name, index: idx}
+		w := pluginWalker{idPrefix: fmt.Sprintf("%s#plugin:%d:%s/param:", base, idx, name), plugin: name, kind: model.KindMenu}
 		isKRD := strings.EqualFold(name, "KRD_MZ_Multilingual")
 		for _, key := range sortedKeys(params) {
 			if ignoredParam(key) {
@@ -118,10 +118,13 @@ func (e *MVExtractor) extractPluginsJs(base string, data []byte) ([]*model.Segme
 	return segments, nil
 }
 
+// pluginWalker percorre um valor de parâmetro, inclusive JSON serializado dentro
+// de strings, e acumula os textos visíveis. idPrefix + caminho do parâmetro
+// formam o id de cada segmento.
 type pluginWalker struct {
-	base     string
+	idPrefix string
 	plugin   string
-	index    int
+	kind     model.SegmentKind
 	segments []*model.Segment
 }
 
@@ -137,7 +140,7 @@ func (w *pluginWalker) walk(chain []string, ptr, key, path string, val any, forc
 				if !w.acceptPluginString(sp.Source, key, forceText) {
 					continue
 				}
-				spanID := fmt.Sprintf("%s#plugin:%d:%s/param:%s", w.base, w.index, w.plugin, path)
+				spanID := w.idPrefix + path
 				if len(spans) > 1 {
 					spanID = fmt.Sprintf("%s/%d", spanID, i)
 				}
@@ -148,8 +151,7 @@ func (w *pluginWalker) walk(chain []string, ptr, key, path string, val any, forc
 		if !w.acceptPluginString(v, key, forceText) {
 			return
 		}
-		id := fmt.Sprintf("%s#plugin:%d:%s/param:%s", w.base, w.index, w.plugin, path)
-		w.appendSegment(id, v, appendChain(chain, ptr), path, nil)
+		w.appendSegment(w.idPrefix+path, v, appendChain(chain, ptr), path, nil)
 	case map[string]any:
 		for _, k := range sortedKeys(v) {
 			if ignoredParam(k) {
@@ -180,7 +182,7 @@ func (w *pluginWalker) appendSegment(id, source string, pointers []string, path 
 	if sp != nil {
 		ctx["span"] = *sp
 	}
-	seg, err := model.NewSegment(id, source, model.KindMenu, ctx, nil)
+	seg, err := model.NewSegment(id, source, w.kind, ctx, nil)
 	if err == nil {
 		w.segments = append(w.segments, seg)
 	}
@@ -215,6 +217,16 @@ type pluginEdit struct {
 	sp       *rpgtext.Span
 }
 
+func newPluginEdit(s *model.Segment, pointers []string) pluginEdit {
+	ed := pluginEdit{pointers: pointers, target: s.Target()}
+	if spRaw, ok := s.ContextValue("span"); ok {
+		if sp, ok := spRaw.(rpgtext.Span); ok {
+			ed.sp = &sp
+		}
+	}
+	return ed
+}
+
 // injectPluginsJs reescreve só as strings traduzidas, preservando o cabeçalho,
 // a formatação do array e o JSON aninhado que não foi alterado.
 func (e *MVExtractor) injectPluginsJs(base string, originalData []byte, segments []*model.Segment) ([]byte, error) {
@@ -233,13 +245,7 @@ func (e *MVExtractor) injectPluginsJs(base string, originalData []byte, segments
 			continue
 		}
 		if pointers, ok := raw.([]string); ok && len(pointers) > 0 {
-			ed := pluginEdit{pointers: pointers, target: s.Target()}
-			if spRaw, hasSp := s.ContextValue("span"); hasSp {
-				if sp, ok := spRaw.(rpgtext.Span); ok {
-					ed.sp = &sp
-				}
-			}
-			edits = append(edits, ed)
+			edits = append(edits, newPluginEdit(s, pointers))
 		}
 	}
 	if len(edits) == 0 {

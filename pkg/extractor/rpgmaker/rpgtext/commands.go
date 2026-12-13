@@ -151,30 +151,92 @@ func isSpace(b byte) bool {
 // ChoiceSpan traduz só o texto da escolha, preservando uma condição inline como
 // show_if(v[1] > 0).
 func ChoiceSpan(s string) (Span, bool) {
-	prefix, body := ParseChoiceCondition(s)
-	if IsTechnicalOrCode(body, Dialogue) {
+	start, end, ok := choiceBody(s)
+	if !ok {
 		return Span{}, false
 	}
-	start := len(prefix)
-	return sub(s, start, start+len(body)), true
+	return sub(s, start, end), true
 }
 
 // ChoiceSpans devolve os trechos traduzíveis de uma escolha, preservando
 // condições inline e separando blocos \LANG[n]...\LANGEND / \LANGF[k]...\LANGFEND.
 func ChoiceSpans(s string) []Span {
-	prefix, body := ParseChoiceCondition(s)
-	if IsTechnicalOrCode(body, Dialogue) {
+	start, end, ok := choiceBody(s)
+	if !ok {
 		return nil
 	}
-	offset := len(prefix)
-	if spans, ok := KRDLangSpans(body); ok {
+	if spans, ok := KRDLangSpans(s[start:end]); ok {
 		for i := range spans {
-			spans[i].Start += offset
-			spans[i].End += offset
+			spans[i].Start += start
+			spans[i].End += start
 		}
 		return spans
 	}
-	return []Span{sub(s, offset, offset+len(body))}
+	return []Span{sub(s, start, end)}
+}
+
+var (
+	trailingCondKeywordRE = regexp.MustCompile(`(?i)(?:if|en)$`)
+	boolLiteralRE         = regexp.MustCompile(`(?i)^\s*(?:true|false)\s*$`)
+	// Escolhas de plugins de menu por imagem ("freemode00|144|48"): nome do arquivo e
+	// coordenadas separados por barra vertical, sem nada a traduzir.
+	pipeDirectiveRE = regexp.MustCompile(`^[A-Za-z0-9_.\-/]+(?:\|[A-Za-z0-9_.\-/]*)+$`)
+)
+
+// choiceBody delimita o texto visível de uma escolha: fica de fora a condição no
+// início (show_if(...)) e as do fim, coladas ao texto (if(s[1])en(v[2]>0), do
+// MPP_ChoiceEX), que o tradutor não pode ver nem como placeholder solto.
+func choiceBody(s string) (start, end int, ok bool) {
+	prefix, body := ParseChoiceCondition(s)
+	start, end = len(prefix), len(s)
+	if cut := trailingConditionStart(body); cut < len(body) {
+		_, end = trimSpan(s, start, start+cut)
+	}
+	text := s[start:end]
+	if IsTechnicalOrCode(text, Dialogue) || pipeDirectiveRE.MatchString(strings.TrimSpace(text)) {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// trailingConditionStart devolve onde começam as condições if(...)/en(...) do fim
+// de s, ou len(s) se não houver. "Jardim (norte)" e "garden(now)" não são condição:
+// o conteúdo dos parênteses precisa ser código (v[1], $game..., !, =) ou um booleano.
+func trailingConditionStart(s string) int {
+	end := len(s)
+	for {
+		trimmed := strings.TrimRight(s[:end], " \t\r\n")
+		if !strings.HasSuffix(trimmed, ")") {
+			return end
+		}
+		open := matchingOpenParen(trimmed)
+		if open < 0 {
+			return end
+		}
+		kw := trailingCondKeywordRE.FindStringIndex(trimmed[:open])
+		inner := trimmed[open+1 : len(trimmed)-1]
+		if kw == nil || !(inlineCode.MatchString(inner) || boolLiteralRE.MatchString(inner)) {
+			return end
+		}
+		end = kw[0]
+	}
+}
+
+// matchingOpenParen devolve o índice do parêntese que abre o último de s.
+func matchingOpenParen(s string) int {
+	depth := 0
+	for i := len(s) - 1; i >= 0; i-- {
+		switch s[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // --- Scripts (355, 655, passo de rota 45) ---
@@ -469,7 +531,7 @@ func mzIsTextKey(key string) bool {
 func MZPluginTextKeys(args map[string]any) []string {
 	var keys []string
 	for _, key := range sortedKeys(args) {
-		if mzTechnicalKeys[key] || isTechnicalMZKey(key) {
+		if IsTechnicalMZKey(key) {
 			continue
 		}
 		val, ok := args[key].(string)
@@ -490,7 +552,12 @@ func MZPluginTextKeys(args map[string]any) []string {
 	return keys
 }
 
-func isTechnicalMZKey(key string) bool {
+// IsTechnicalMZKey indica se o argumento de um comando de plugin MZ guarda um id,
+// arquivo ou script, e nunca texto visível.
+func IsTechnicalMZKey(key string) bool {
+	if mzTechnicalKeys[key] {
+		return true
+	}
 	k := strings.ToLower(strings.TrimSpace(key))
 	if k == "id" || k == "ids" || strings.HasSuffix(k, "id") || strings.HasSuffix(k, "ids") {
 		return true
@@ -539,17 +606,18 @@ var (
 	asciiIdentifierRE = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
 )
 
-// ControlVarSpan segue o ControlVariablesStrategy do Python: no operando script
+// ControlVarSpans segue o ControlVariablesStrategy do Python: no operando script
 // (params[3] == 4) só literais de texto e frases soltas são traduzidos; enums de
-// dificuldade, identificadores e expressões ficam como estão.
-func ControlVarSpan(val string) (Span, bool) {
+// dificuldade, identificadores e expressões ficam como estão. Numa concatenação
+// ('Dia ' + $gameVariables.value(1) + ' de 30') cada literal é um trecho próprio.
+func ControlVarSpans(val string) []Span {
 	trimmedAll := strings.TrimSpace(val)
 	if trimmedAll == "" || difficultyRE.MatchString(trimmedAll) {
-		return Span{}, false
+		return nil
 	}
 	lower := strings.ToLower(trimmedAll)
 	if IsTechnicalOrCode(val, Dialogue) || IsNumeric(val) || lower == "true" || lower == "false" {
-		return Span{}, false
+		return nil
 	}
 
 	start, end := trimSpan(val, 0, len(val))
@@ -558,24 +626,104 @@ func ControlVarSpan(val string) (Span, bool) {
 	}
 	trimmed := val[start:end]
 
-	if len(trimmed) >= 2 && strings.ContainsRune(`"'`+"`", rune(trimmed[0])) && trimmed[len(trimmed)-1] == trimmed[0] {
-		quote := trimmed[:1]
-		inner := unescapeQuotes(trimmed[1 : len(trimmed)-1])
-		if IsTechnicalOrCode(inner, Dialogue) {
-			return Span{}, false
+	if len(trimmed) >= 2 && isJSQuote(trimmed[0]) {
+		if closing := jsLiteralEnd(val, start); closing == end-1 {
+			if sp, ok := controlVarLiteral(val, start+1, closing, trimmed[:1]); ok {
+				return []Span{sp}
+			}
+			return nil
 		}
-		if !cjkRE.MatchString(inner) && isASCII(inner) && (asciiIdentifierRE.MatchString(inner) || !strings.Contains(inner, " ")) {
-			return Span{}, false
+	}
+	if strings.ContainsAny(trimmed, "\"'`") {
+		if spans := concatLiteralSpans(val, start, end); len(spans) > 0 {
+			return spans
 		}
-		return Span{Start: start + 1, End: end - 1, Source: inner, Mode: modeControlVar, Quote: quote}, true
 	}
 
 	if strings.Contains(trimmed, " ") && !strings.ContainsAny(trimmed, "$()=;+[]<>{}") {
 		if cjkRE.MatchString(trimmed) || (!asciiIdentifierRE.MatchString(trimmed) && !IsTechnicalOrCode(trimmed, Dialogue)) {
-			return Span{Start: start, End: end, Source: trimmed, Mode: modeControlVar}, true
+			return []Span{{Start: start, End: end, Source: trimmed, Mode: modeControlVar}}
 		}
 	}
-	return Span{}, false
+	return nil
+}
+
+func isJSQuote(b byte) bool { return b == '"' || b == '\'' || b == '`' }
+
+// jsLiteralEnd devolve o índice da aspa que fecha o literal aberto em s[i], ou -1.
+func jsLiteralEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case s[i]:
+			return j
+		}
+	}
+	return -1
+}
+
+// controlVarLiteral avalia o conteúdo [start, end) de um literal delimitado por
+// quote: texto com CJK ou com espaços é traduzível; uma palavra ASCII solta é
+// tratada como identificador ou enum.
+func controlVarLiteral(val string, start, end int, quote string) (Span, bool) {
+	inner := unescapeQuotes(val[start:end])
+	if IsTechnicalOrCode(inner, Dialogue) {
+		return Span{}, false
+	}
+	if !cjkRE.MatchString(inner) && isASCII(inner) && (asciiIdentifierRE.MatchString(inner) || !strings.Contains(inner, " ")) {
+		return Span{}, false
+	}
+	return Span{Start: start, End: end, Source: inner, Mode: modeControlVar, Quote: quote}, true
+}
+
+// concatLiteralSpans devolve os literais de texto de uma expressão que só os
+// concatena ou escolhe ('a' + x + 'b', cond ? 'a' : 'b'). Um literal usado como
+// argumento, chave ou termo de comparação decide o fluxo do script e fica intacto.
+// Os espaços nas bordas ficam fora do trecho: o tradutor os descartaria.
+func concatLiteralSpans(val string, from, to int) []Span {
+	var spans []Span
+	for i := from; i < to; i++ {
+		if !isJSQuote(val[i]) {
+			continue
+		}
+		closing := jsLiteralEnd(val[:to], i)
+		if closing < 0 {
+			return nil
+		}
+		if joinsText(val[from:i], true) && joinsText(val[closing+1:to], false) {
+			s, e := trimSpan(val, i+1, closing)
+			if full, ok := controlVarLiteral(val, i+1, closing, val[i:i+1]); ok && s < e {
+				full.Start, full.End, full.Source = s, e, unescapeQuotes(val[s:e])
+				spans = append(spans, full)
+			}
+		}
+		i = closing
+	}
+	return spans
+}
+
+// joinsText indica se o código vizinho de um literal apenas o concatena ou
+// seleciona: antes dele vem "+", "?", ":" ou um parêntese de agrupamento; depois,
+// "+", ":", ")" ou o fim da expressão.
+func joinsText(code string, before bool) bool {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return true
+	}
+	if !before {
+		return strings.ContainsRune("+:);", rune(code[0]))
+	}
+	last := code[len(code)-1]
+	if last != '(' {
+		return strings.ContainsRune("+?:", rune(last))
+	}
+	callee := strings.TrimSpace(code[:len(code)-1])
+	if callee == "" {
+		return true
+	}
+	prev := rune(callee[len(callee)-1])
+	return !isWordRune(prev) && !strings.ContainsRune("$)].", prev)
 }
 
 func isASCII(s string) bool {

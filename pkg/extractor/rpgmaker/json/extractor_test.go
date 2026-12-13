@@ -449,3 +449,82 @@ func TestKRDExternalFilesAndInlineLangRoundtrip(t *testing.T) {
 		t.Errorf("CommonEvents inject:\n got: %s\nwant: %s", ceOut, wantOut)
 	}
 }
+
+// Um argumento struct/lista de comando de plugin MZ é JSON dentro de uma string.
+// O tradutor recebe só o texto de dentro; mandar o JSON inteiro traduzia chaves
+// como "label" e quebrava as aspas escapadas.
+func TestMZPluginCommandNestedJSONRoundtrip(t *testing.T) {
+	item := `{"label":"治療を受ける","switchId":"12","resultNumber":"0"}`
+	list, _ := json_std.Marshal([]string{item})
+	cmd, _ := json_std.Marshal(map[string]any{"code": 357, "parameters": []any{"ChoicePlugin", "show", "", map[string]any{
+		"choices": string(list),
+		"title":   "どうする？",
+	}}})
+	raw := mapWithCommands(string(cmd))
+
+	ext := json.NewMVExtractor()
+	segs, err := ext.Extract("Map001.json", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for i, s := range segs {
+		sources = append(sources, s.Source())
+		segs[i] = s.WithTarget(map[string]string{"治療を受ける": `Receber "tratamento"`, "どうする？": "O que fazer?"}[s.Source()])
+	}
+	slices.Sort(sources)
+	if !slices.Equal(sources, []string{"どうする？", "治療を受ける"}) {
+		t.Fatalf("só o texto visível deveria ser extraído, obteve %q", sources)
+	}
+
+	out, err := ext.Inject("Map001.json", []byte(raw), segs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Events []struct {
+			Pages []struct {
+				List []struct {
+					Parameters []json_std.RawMessage `json:"parameters"`
+				} `json:"list"`
+			} `json:"pages"`
+		} `json:"events"`
+	}
+	if err := json_std.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("arquivo injetado não é JSON válido: %v", err)
+	}
+	var args map[string]string
+	if err := json_std.Unmarshal(doc.Events[1].Pages[0].List[0].Parameters[3], &args); err != nil {
+		t.Fatal(err)
+	}
+	if args["title"] != "O que fazer?" {
+		t.Errorf("title = %q", args["title"])
+	}
+	var items []string
+	if err := json_std.Unmarshal([]byte(args["choices"]), &items); err != nil || len(items) != 1 {
+		t.Fatalf("lista aninhada corrompida: %v %q", err, args["choices"])
+	}
+	var got map[string]string
+	if err := json_std.Unmarshal([]byte(items[0]), &got); err != nil {
+		t.Fatalf("struct aninhado corrompido: %v %q", err, items[0])
+	}
+	want := map[string]string{"label": `Receber "tratamento"`, "switchId": "12", "resultNumber": "0"}
+	if len(got) != len(want) || got["label"] != want["label"] || got["switchId"] != "12" || got["resultNumber"] != "0" {
+		t.Errorf("struct aninhado = %v, want %v", got, want)
+	}
+}
+
+func TestControlVariableConcatenationRoundtrip(t *testing.T) {
+	raw := mapWithCommands(`{"code":122,"parameters":[5,5,0,4,"'今日は' + $gameVariables.value(1) + '日目'"]}`)
+	ext := json.NewMVExtractor()
+	segs, _ := ext.Extract("Map001.json", []byte(raw))
+	if len(segs) != 2 {
+		t.Fatalf("esperava os dois literais, obteve %v", segs)
+	}
+	segs[0] = segs[0].WithTarget("Hoje é o dia ")
+	segs[1] = segs[1].WithTarget(" de jogo")
+	out, _ := ext.Inject("Map001.json", []byte(raw), segs)
+	if want := `"'Hoje é o dia' + $gameVariables.value(1) + 'de jogo'"`; !strings.Contains(string(out), want) {
+		t.Errorf("expressão deveria continuar concatenando a variável: %s", out)
+	}
+}

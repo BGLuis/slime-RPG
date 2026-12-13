@@ -175,8 +175,14 @@ func IsTechnicalOrCode(text string, ctx Context) bool {
 			return true
 		}
 	}
+	// Operadores dentro de \js<...> ou ${...} não fazem da fala inteira um script:
+	// esse código é protegido pelo mascaramento e a prosa em volta é traduzida.
+	prose := StripInlineCode(text)
+	if prose != text && strings.TrimSpace(prose) == "" {
+		return true
+	}
 	for _, p := range ignoreParams {
-		if strings.Contains(text, p) {
+		if strings.Contains(prose, p) {
 			return true
 		}
 	}
@@ -240,7 +246,7 @@ func IsPureControlCodes(s string) bool {
 	if pureEscape.MatchString(s) {
 		return true
 	}
-	rest := StripNestedControlCodes(s)
+	rest := StripNestedControlCodes(StripInlineCode(s))
 	rest = strings.NewReplacer("『", "", "』", "", "「", "", "」", "", "(", "", ")", "", " ", "", "\t", "", "\r", "", "\n", "").Replace(rest)
 	return rest == "" && strings.Contains(s, `\`)
 }

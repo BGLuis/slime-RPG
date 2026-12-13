@@ -272,7 +272,7 @@ func visitCommand(cmd *RubyObject, path string, fn func(slot)) {
 	case 122: // Controle de variáveis com operando script
 		if len(params) >= 5 {
 			if op, ok := intVal(params[3]); ok && op == 4 {
-				param(4, path+"/p:4", model.KindScript, one(rpgtext.ControlVarSpan))
+				param(4, path+"/p:4", model.KindScript, rpgtext.ControlVarSpans)
 			}
 		}
 	}

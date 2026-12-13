@@ -26,9 +26,10 @@ func TestMaskMatchesPythonReference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// O último matcher (escapes de um caractere) é uma proteção extra da versão Go.
+	// O primeiro matcher (JavaScript embutido) e o último (escapes de um caractere)
+	// são proteções extras da versão Go.
 	pythonEquivalent := MaskMatchers()
-	pythonEquivalent = pythonEquivalent[:len(pythonEquivalent)-1]
+	pythonEquivalent = pythonEquivalent[1 : len(pythonEquivalent)-1]
 	m := masking.NewMaskerWith(pythonEquivalent...)
 
 	for _, c := range cases {

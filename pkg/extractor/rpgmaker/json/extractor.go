@@ -191,8 +191,15 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 		target string
 	}
 	edits := make(map[string][]edit)
+	nested := make(map[string][]pluginEdit)
 	for _, s := range segments {
 		if !s.IsResolved() || s.Target() == s.Source() || !strings.HasPrefix(s.ID(), base+"#") {
+			continue
+		}
+		if raw, ok := s.ContextValue("pointers"); ok {
+			if chain, ok := raw.([]string); ok && len(chain) > 1 {
+				nested[chain[0]] = append(nested[chain[0]], newPluginEdit(s, chain[1:]))
+			}
 			continue
 		}
 		ptr, ok := s.ContextValue("pointer")
@@ -208,7 +215,7 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 		}
 		edits[ptr.(string)] = append(edits[ptr.(string)], ed)
 	}
-	if len(edits) == 0 {
+	if len(edits) == 0 && len(nested) == 0 {
 		return originalData, nil
 	}
 
@@ -235,6 +242,17 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 			value = value[:ed.sp.Start] + ed.sp.Encode(ed.target) + value[ed.sp.End:]
 		}
 		replacements[ptr] = value
+	}
+	for ptr, list := range nested {
+		inner, ok := original[ptr]
+		if !ok {
+			continue
+		}
+		updated, err := applyPluginEdits([]byte(inner), list)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inject json %s: %w", base, err)
+		}
+		replacements[ptr] = string(updated)
 	}
 
 	out, err := jsonedit.ReplaceStrings(originalData, replacements)
@@ -411,18 +429,13 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 		case CodePluginMZ:
 			if len(params) > 3 {
 				if args, ok := params[3].(map[string]any); ok {
-					for _, key := range rpgtext.MZPluginTextKeys(args) {
-						text := args[key].(string)
-						c.addSpan(id+"/"+key, ptr+"/3/"+jsonedit.EscapePointer(key), rpgtext.Whole(text), model.KindScript, ctx())
-					}
+					c.addPluginArgs(id, ptr+"/3", args, ctx)
 				}
 			}
 		case CodeControlVars:
 			if len(params) >= 5 && params[3] == float64(4) {
 				if text, ok := param(4); ok {
-					if sp, ok := rpgtext.ControlVarSpan(text); ok {
-						c.addSpan(id, ptr+"/4", sp, model.KindScript, ctx())
-					}
+					c.addSpans(id, ptr+"/4", rpgtext.ControlVarSpans(text), model.KindScript, ctx)
 				}
 			}
 		case CodeSetMoveRoute:
@@ -442,6 +455,31 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 				c.addSpans(id, ptr+"/0/parameters/0", rpgtext.ScriptSpans(script), model.KindScript, ctx)
 			}
 		}
+	}
+}
+
+// addPluginArgs extrai os argumentos de texto de um comando de plugin MZ. Um
+// argumento struct ou lista chega como JSON serializado numa string: só as strings
+// de texto dentro dele viram segmento, pelo mesmo caminho dos parâmetros struct do
+// plugins.js, para o tradutor nunca receber chaves, aspas e colchetes do JSON.
+func (c *collector) addPluginArgs(id, ptr string, args map[string]any, ctx func() map[string]any) {
+	plain := make(map[string]any, len(args))
+	for _, key := range sortedKeys(args) {
+		text, isString := args[key].(string)
+		sub, isJSON := nestedJSON(text)
+		if !isString || !isJSON {
+			plain[key] = args[key]
+			continue
+		}
+		if rpgtext.IsTechnicalMZKey(key) {
+			continue
+		}
+		w := pluginWalker{idPrefix: fmt.Sprintf("%s#%s/", c.base, id), kind: model.KindScript}
+		w.walk([]string{ptr + "/" + jsonedit.EscapePointer(key)}, "", key, key, sub, false)
+		c.segments = append(c.segments, w.segments...)
+	}
+	for _, key := range rpgtext.MZPluginTextKeys(plain) {
+		c.addSpan(id+"/"+key, ptr+"/"+jsonedit.EscapePointer(key), rpgtext.Whole(plain[key].(string)), model.KindScript, ctx())
 	}
 }
 
