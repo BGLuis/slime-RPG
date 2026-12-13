@@ -26,6 +26,7 @@ type Translator interface {
 type Memory interface {
 	LookupBatch(ctx context.Context, srcLang, tgtLang, engine string, texts []string) (map[string]string, error)
 	StoreBatch(ctx context.Context, entries []memory.Entry) error
+	LinkGameSegments(ctx context.Context, game string, sourceHashes []string) error
 }
 
 // Stats armazena métricas da execução do pipeline sobre um conjunto de segmentos.
@@ -50,6 +51,7 @@ type Context struct {
 	MaskedTexts     map[string]string            // ID do segmento -> texto mascarado
 	IsFullyResolved bool
 	Stats           Stats
+	cached          map[int]bool // índice em Segments -> resolvido pela memória
 }
 
 // NewContext cria um novo contexto de pipeline.
@@ -134,9 +136,11 @@ func (s *CacheLookupStep) Execute(ctx context.Context, pctx *Context) error {
 	}
 
 	cachedCount := 0
+	pctx.cached = make(map[int]bool, len(cachedPairs))
 	for i, seg := range pctx.Segments {
 		if target, found := cachedPairs[seg.Source()]; found && target != "" {
 			pctx.Segments[i] = seg.WithTarget(target)
+			pctx.cached[i] = true
 			cachedCount++
 		}
 	}
@@ -313,9 +317,17 @@ func (s *CacheStoreStep) Execute(ctx context.Context, pctx *Context) error {
 	}
 
 	var newEntries []memory.Entry
-	for _, seg := range pctx.Segments {
+	var cachedHashes []string
+	for i, seg := range pctx.Segments {
 		// Só grava se estiver resolvido, diferente do source e sem placeholder residual
 		if seg.IsResolved() && seg.Target() != seg.Source() && !strings.Contains(seg.Target(), "__XTOK_") {
+			// Um acerto de cache pode ter vindo do glossário, de revisão humana ou de outro
+			// provedor: regravá-lo criaria uma cópia "machine" atribuída ao provedor atual,
+			// que o --switch-engine deixaria de ignorar. Só o vínculo com o jogo é mantido.
+			if pctx.cached[i] {
+				cachedHashes = append(cachedHashes, memory.SourceHash(seg.Source()))
+				continue
+			}
 			newEntries = append(newEntries, memory.Entry{
 				SrcLang:    pctx.SrcLang,
 				TgtLang:    pctx.TgtLang,
@@ -333,6 +345,9 @@ func (s *CacheStoreStep) Execute(ctx context.Context, pctx *Context) error {
 			return fmt.Errorf("failed to store new pairs: %w", err)
 		}
 		pctx.Stats.Translated = len(newEntries)
+	}
+	if err := pctx.Memory.LinkGameSegments(ctx, pctx.Game, cachedHashes); err != nil {
+		return fmt.Errorf("failed to link cached segments to game: %w", err)
 	}
 
 	return nil
