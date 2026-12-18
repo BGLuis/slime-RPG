@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Span é um trecho [start, end) de uma string do JSON que vira um segmento. Os
@@ -18,8 +19,11 @@ type Span struct {
 }
 
 const (
-	modeScript     = "script"
-	modeControlVar = "cvar"
+	modeScript            = "script"
+	modeControlVar        = "cvar"
+	modePluginQuoted      = "plugin_quoted"
+	modePluginToken       = "plugin_token"
+	modePluginChoiceToken = "plugin_choice_token"
 )
 
 // Whole é a string inteira como um único trecho.
@@ -248,9 +252,10 @@ var (
 		regexp.MustCompile(`(?i)BattleManager\._logWindow\.push\s*\(\s*['"]addText['"]\s*,\s*`),
 		regexp.MustCompile(`(?i)(?:mes|text|str)\s*(?:\+?=|\+)\s*`),
 	}
-	commaRE     = regexp.MustCompile(`^\s*,\s*`)
-	closeCallRE = regexp.MustCompile(`^\s*\)`)
-	subjectRE   = regexp.MustCompile(`\d_t=\d{2,}_subject=`)
+	commaRE       = regexp.MustCompile(`^\s*,\s*`)
+	closeCallRE   = regexp.MustCompile(`^\s*\)`)
+	subjectRE     = regexp.MustCompile(`\d_t=\d{2,}_subject=`)
+	setVarValueRE = regexp.MustCompile(`\$gameVariables\.setValue\s*\(`)
 )
 
 // ScriptSpans extrai, de um script JavaScript, só os literais de texto passados a
@@ -300,6 +305,26 @@ func ScriptSpans(script string) []Span {
 				continue
 			}
 			addLiteral(q, s, e)
+		}
+	}
+
+	if setVarValueRE.MatchString(script) {
+		clean := maskJSComments(script)
+		for _, loc := range setVarValueRE.FindAllStringIndex(clean, -1) {
+			open := loc[1] - 1
+			closeEnd := FindBalancedEnd(clean, open)
+			if closeEnd < 0 {
+				continue
+			}
+			comma := findTopLevelComma(clean, open+1, closeEnd-1)
+			if comma < 0 {
+				continue
+			}
+			for _, sp := range scriptValueLiteralSpans(script, clean, comma+1, closeEnd-1) {
+				if !taken(sp.Start, sp.End) {
+					spans = append(spans, sp)
+				}
+			}
 		}
 	}
 
@@ -453,20 +478,59 @@ func (sp Span) Encode(target string) string {
 			return sanitizeScriptLiteral(t, sp.Quote, sp.Source)
 		}
 		return t
+	case modePluginQuoted:
+		// Plugins MV com parseArgs simples (ex.: RevolverChoice) fecham o token na
+		// primeira aspa igual ao delimitador sem interpretar escape \".
+		t := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(target))
+		if sp.Quote == `"` {
+			t = strings.ReplaceAll(t, `"`, `'`)
+		} else if sp.Quote == `'` {
+			t = strings.ReplaceAll(t, `'`, `"`)
+		}
+		return t
+	case modePluginToken:
+		// Game_Interpreter.command356 divide argumentos por espaço ASCII (" ").
+		// Trocar espaços ASCII por NBSP (\u00A0) preserva a contagem de args no MV.
+		t := strings.TrimSpace(target)
+		return strings.NewReplacer("\r\n", "\u00A0", "\n", "\u00A0", "\r", "\u00A0", "\t", "\u00A0", " ", "\u00A0").Replace(t)
+	case modePluginChoiceToken:
+		// Além do split(" ") do MV, escolhas inline (ex.: LL_GalgeChoiceWindowMV) dividem por ','.
+		t := strings.TrimSpace(target)
+		return strings.NewReplacer("\r\n", "\u00A0", "\n", "\u00A0", "\r", "\u00A0", "\t", "\u00A0", " ", "\u00A0", ",", "，").Replace(t)
 	}
 	return target
 }
 
 // --- Comando de plugin MV (356) ---
 
-var pluginMVPrefixes = []*regexp.Regexp{
-	regexp.MustCompile(`^D_TEXT`),
-	regexp.MustCompile(`^addLog`),
-	regexp.MustCompile(`^InformationWindow \d+ Text:`),
-	regexp.MustCompile(`^mes =`),
+var (
+	pluginMVPrefixes = []*regexp.Regexp{
+		regexp.MustCompile(`^D_TEXT`),
+		regexp.MustCompile(`^addLog`),
+		regexp.MustCompile(`(?i)^LogMessage`),
+		regexp.MustCompile(`^InformationWindow \d+ Text:`),
+		regexp.MustCompile(`^mes =`),
+	}
+	pluginMVQuotedRE  = regexp.MustCompile(`(?i)^RV_ADD\s+`)
+	pluginMVTokenRE   = regexp.MustCompile(`(?i)^(?:Result_AddEx|Result_AddMsg|LL_GalgeChoiceWindowMV\s+setMessageText)\s+`)
+	pluginMVChoicesRE = regexp.MustCompile(`(?i)^LL_GalgeChoiceWindowMV\s+setChoices\s+`)
+)
+
+// PluginMVSpan devolve o primeiro trecho traduzível de um comando de plugin MV.
+func PluginMVSpan(s string) (Span, bool) {
+	spans := PluginMVSpans(s)
+	if len(spans) == 0 {
+		return Span{}, false
+	}
+	return spans[0], true
 }
 
-func PluginMVSpan(s string) (Span, bool) {
+// PluginMVSpans extrai os trechos traduzíveis de comandos de plugin MV (código 356):
+// mensagens de linha inteira (D_TEXT, addLog, LogMessage, InformationWindow, mes =),
+// argumento entre aspas (RV_ADD), argumento token único (Result_AddEx, Result_AddMsg,
+// LL_GalgeChoiceWindowMV setMessageText) e listas de escolhas separadas por vírgula
+// (LL_GalgeChoiceWindowMV setChoices).
+func PluginMVSpans(s string) []Span {
 	for _, re := range pluginMVPrefixes {
 		prefix := re.FindString(s)
 		if prefix == "" {
@@ -478,11 +542,230 @@ func PluginMVSpan(s string) (Span, bool) {
 		}
 		start := idx + len(prefix) + 1
 		if IsTechnicalOrCode(s[start:], Dialogue) {
-			return Span{}, false
+			return nil
 		}
-		return sub(s, start, len(s)), true
+		return []Span{sub(s, start, len(s))}
 	}
-	return Span{}, false
+
+	if loc := pluginMVQuotedRE.FindStringIndex(s); loc != nil {
+		if q, start, end, ok := jsLiteral(s, loc[1]); ok {
+			if !IsTechnicalOrCode(s[start:end], Dialogue) {
+				return []Span{{Start: start, End: end, Source: s[start:end], Mode: modePluginQuoted, Quote: string(q)}}
+			}
+			return nil
+		}
+		if sp, ok := pluginTokenSpan(s, loc[1]); ok {
+			return []Span{sp}
+		}
+		return nil
+	}
+
+	if loc := pluginMVTokenRE.FindStringIndex(s); loc != nil {
+		if sp, ok := pluginTokenSpan(s, loc[1]); ok {
+			return []Span{sp}
+		}
+		return nil
+	}
+
+	if loc := pluginMVChoicesRE.FindStringIndex(s); loc != nil {
+		start := loc[1]
+		end := len(s)
+		if sp := strings.IndexByte(s[start:], ' '); sp >= 0 {
+			end = start + sp
+		}
+		var spans []Span
+		pos := start
+		for pos <= end {
+			rel := strings.IndexByte(s[pos:end], ',')
+			partEnd := end
+			if rel >= 0 {
+				partEnd = pos + rel
+			}
+			ts, te := trimSpan(s, pos, partEnd)
+			if ts < te && !IsTechnicalOrCode(s[ts:te], Dialogue) {
+				spans = append(spans, Span{Start: ts, End: te, Source: s[ts:te], Mode: modePluginChoiceToken})
+			}
+			if rel < 0 {
+				break
+			}
+			pos = partEnd + 1
+		}
+		return spans
+	}
+
+	return nil
+}
+
+func pluginTokenSpan(s string, start int) (Span, bool) {
+	if start >= len(s) {
+		return Span{}, false
+	}
+	end := len(s)
+	if sp := strings.IndexByte(s[start:], ' '); sp >= 0 {
+		end = start + sp
+	}
+	tok := s[start:end]
+	if tok == "" || IsTechnicalOrCode(tok, Dialogue) || !hasTranslatableLetter(tok) {
+		return Span{}, false
+	}
+	return Span{Start: start, End: end, Source: tok, Mode: modePluginToken}, true
+}
+
+// maskJSComments substitui comentários // e /* */ fora de literais por espaços,
+// preservando \n e todos os offsets de byte 1:1 com o script original.
+func maskJSComments(s string) string {
+	b := []byte(s)
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		if quote != 0 {
+			if b[i] == '\\' && i+1 < len(b) {
+				i++
+				continue
+			}
+			if b[i] == quote || (quote != '`' && b[i] == '\n') {
+				quote = 0
+			}
+			continue
+		}
+		if b[i] == '"' || b[i] == '\'' || b[i] == '`' {
+			quote = b[i]
+			continue
+		}
+		if b[i] == '/' && i+1 < len(b) {
+			if b[i+1] == '/' {
+				for i < len(b) && b[i] != '\n' {
+					b[i] = ' '
+					i++
+				}
+				continue
+			}
+			if b[i+1] == '*' {
+				b[i], b[i+1] = ' ', ' '
+				i += 2
+				for i < len(b) {
+					if b[i] == '*' && i+1 < len(b) && b[i+1] == '/' {
+						b[i], b[i+1] = ' ', ' '
+						i++
+						break
+					}
+					if b[i] != '\n' {
+						b[i] = ' '
+					}
+					i++
+				}
+			}
+		}
+	}
+	return string(b)
+}
+
+// findTopLevelComma encontra a primeira vírgula de nível 0 em clean[from:to].
+func findTopLevelComma(clean string, from, to int) int {
+	depth := 0
+	var quote byte
+	for i := from; i < to; i++ {
+		ch := clean[i]
+		if quote != 0 {
+			if ch == '\\' && i+1 < to {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// scriptValueLiteralSpans extrai literais de texto concatenados ou escolhidos por
+// ternário no argumento de valor de $gameVariables.setValue(id, expr).
+func scriptValueLiteralSpans(script, clean string, from, to int) []Span {
+	var spans []Span
+	for i := from; i < to; i++ {
+		if !isJSQuote(clean[i]) {
+			continue
+		}
+		closing := jsLiteralEndSameLine(clean, i, to)
+		if closing < 0 {
+			// Pula literal multiline (template literal) sem tentar extrair por linha.
+			if clean[i] == '`' {
+				if end := jsLiteralEnd(clean[:to], i); end >= 0 {
+					i = end
+					continue
+				}
+			}
+			return spans
+		}
+		if joinsText(clean[from:i], true) && joinsText(clean[closing+1:to], false) {
+			s, e := trimSpan(script, i+1, closing)
+			if s < e {
+				rawInner := unescapeQuotes(script[i+1 : closing])
+				trimmedInner := unescapeQuotes(script[s:e])
+				if !difficultyRE.MatchString(strings.TrimSpace(rawInner)) &&
+					hasTranslatableLetter(trimmedInner) {
+					if _, ok := controlVarLiteral(script, i+1, closing, script[i:i+1]); ok {
+						spans = append(spans, Span{
+							Start:  s,
+							End:    e,
+							Source: trimmedInner,
+							Mode:   modeScript,
+							Quote:  script[i : i+1],
+						})
+					}
+				}
+			}
+		}
+		i = closing
+	}
+	return spans
+}
+
+func jsLiteralEndSameLine(s string, i, to int) int {
+	for j := i + 1; j < to; j++ {
+		switch s[j] {
+		case '\n':
+			return -1
+		case '\\':
+			if j+1 < to && s[j+1] != '\n' {
+				j++
+				continue
+			}
+			return -1
+		case s[i]:
+			return j
+		}
+	}
+	return -1
+}
+
+// hasTranslatableLetter garante que o texto contém ao menos uma letra real após
+// remover códigos de controle e escapes literais (\n, \r, \t), descartando
+// literais como "\n" ou "% \n".
+func hasTranslatableLetter(s string) bool {
+	cleaned := StripNestedControlCodes(StripInlineCode(s))
+	cleaned = strings.NewReplacer(`\n`, "", `\r`, "", `\t`, "").Replace(cleaned)
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Comando de plugin MZ (357) ---

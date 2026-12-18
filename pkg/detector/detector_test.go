@@ -178,3 +178,54 @@ func TestDetect_GodotSamplesLanguageInsideThePack(t *testing.T) {
 		t.Fatal("um .pck sem a assinatura GDPC não é jogo Godot")
 	}
 }
+
+func TestDetect_DistinguishesChineseJapaneseKoreanAndEnglish(t *testing.T) {
+	makeMZ := func(files map[string]string) string {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "data")
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := files["System.json"]; !ok {
+			files["System.json"] = `{"gameTitle":"Test"}`
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dataDir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+
+	zhRoot := makeMZ(map[string]string{
+		"Actors.json":       `[null,{"id":1,"name":"菲雅"},{"id":2,"name":"修塔恩"},{"id":3,"name":"芙蕾雅"}]`,
+		"CommonEvents.json": `[null,{"list":[{"code":401,"parameters":["（他们聚集在旅店一层的就餐区，点了一些旅店菜单上提供的饭菜。）"]}]}]`,
+	})
+	if res, err := Detect(zhRoot); err != nil || res.ProbableLang != "zh-CN" {
+		t.Errorf("esperava zh-CN para jogo chinês, got lang=%q err=%v", res.ProbableLang, err)
+	}
+
+	// Jogo japonês cujo Actors.json tem apenas kanji deve continuar detectado como "ja"
+	// ao ler diálogos com hiragana/katakana em arquivos seguintes.
+	jaKanjiFirst := makeMZ(map[string]string{
+		"Actors.json":       `[null,{"id":1,"name":"田中太郎"},{"id":2,"name":"佐藤花子"}]`,
+		"CommonEvents.json": `[null,{"list":[{"code":401,"parameters":["こんにちは、冒険を始めましょう！"]}]}]`,
+	})
+	if res, err := Detect(jaKanjiFirst); err != nil || res.ProbableLang != "ja" {
+		t.Errorf("esperava ja para jogo japonês com kanji em Actors.json, got lang=%q err=%v", res.ProbableLang, err)
+	}
+
+	koRoot := makeMZ(map[string]string{
+		"Actors.json": `[null,{"id":1,"name":"모험가"},{"id":2,"name":"마법사입니다"}]`,
+	})
+	if res, err := Detect(koRoot); err != nil || res.ProbableLang != "ko" {
+		t.Errorf("esperava ko para jogo coreano, got lang=%q err=%v", res.ProbableLang, err)
+	}
+
+	enRoot := makeMZ(map[string]string{
+		"Actors.json": `[null,{"id":1,"name":"Hero"}]`,
+	})
+	if res, err := Detect(enRoot); err != nil || res.ProbableLang != "en" {
+		t.Errorf("esperava en para jogo inglês, got lang=%q err=%v", res.ProbableLang, err)
+	}
+}

@@ -268,7 +268,7 @@ func visitCommand(cmd *RubyObject, path string, fn func(slot)) {
 	case 355, 655: // Script
 		param(0, path+"/p:0", model.KindScript, rpgtext.ScriptSpans)
 	case 356: // Comando de plugin
-		param(0, path+"/p:0", model.KindScript, one(rpgtext.PluginMVSpan))
+		param(0, path+"/p:0", model.KindScript, rpgtext.PluginMVSpans)
 	case 122: // Controle de variáveis com operando script
 		if len(params) >= 5 {
 			if op, ok := intVal(params[3]); ok && op == 4 {

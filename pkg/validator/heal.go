@@ -337,16 +337,38 @@ func replaceASCIIQuotes(s string) string {
 	return b.String()
 }
 
-// healPluginsJSByIssues restaura no plugins.js apenas os valores que tiveram
-// problemas reportados (comparando Source vs Translated).
-func healPluginsJSByIssues(curData, origData []byte, issues []Issue) ([]byte, int) {
-	badTargets := make(map[string]string)
+// badPair identifica um valor quebrado pelo par (traduzido, original). Exigir os dois
+// lados impede que um issue reverta outros valores que só coincidem com a tradução,
+// como "true"/"false" repetidos em dezenas de parâmetros de plugins.
+type badPair struct{ translated, source string }
+
+func badPairs(issues []Issue) map[badPair]bool {
+	bad := make(map[badPair]bool)
 	for _, it := range issues {
 		if it.Source != "" && it.Translated != "" && it.Source != it.Translated {
-			badTargets[it.Translated] = it.Source
+			bad[badPair{it.Translated, it.Source}] = true
 		}
 	}
-	if len(badTargets) == 0 {
+	return bad
+}
+
+func stringsByPointer(doc []byte) (map[string]string, error) {
+	values, err := jsonedit.Strings(doc)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(values))
+	for _, v := range values {
+		out[v.Pointer] = v.Value
+	}
+	return out, nil
+}
+
+// healPluginsJSByIssues restaura no plugins.js apenas os valores que tiveram
+// problemas reportados, comparando cada valor com o original na mesma posição.
+func healPluginsJSByIssues(curData, origData []byte, issues []Issue) ([]byte, int) {
+	bad := badPairs(issues)
+	if len(bad) == 0 {
 		return curData, 0
 	}
 
@@ -360,18 +382,33 @@ func healPluginsJSByIssues(curData, origData []byte, issues []Issue) ([]byte, in
 	if err != nil {
 		return curData, 0
 	}
+	oStart := bytes.IndexByte(origData, '[')
+	oEnd := bytes.LastIndexByte(origData, ']')
+	if oStart < 0 || oEnd < oStart {
+		return curData, 0
+	}
+	origByPtr, err := stringsByPointer(origData[oStart : oEnd+1])
+	if err != nil {
+		return curData, 0
+	}
 
 	repl := make(map[string]string)
 	reverted := 0
 	for _, v := range values {
-		if orig, ok := badTargets[v.Value]; ok {
-			repl[v.Pointer] = orig
+		origVal, ok := origByPtr[v.Pointer]
+		if !ok || origVal == v.Value {
+			continue
+		}
+		if bad[badPair{v.Value, origVal}] {
+			repl[v.Pointer] = origVal
 			reverted++
 			continue
 		}
 		// Caso de JSON aninhado em string do MZ: substitui apenas as strings internas problemáticas.
-		if sub, ok := parseNestedJSON(v.Value); ok {
-			updated, n := revertNestedStrings(sub, badTargets)
+		sub, okCur := parseNestedJSON(v.Value)
+		origSub, okOrig := parseNestedJSON(origVal)
+		if okCur && okOrig {
+			updated, n := revertNestedStrings(sub, origSub, bad)
 			if n > 0 {
 				if encoded, err := json.Marshal(updated); err == nil {
 					repl[v.Pointer] = string(encoded)
@@ -394,15 +431,21 @@ func healPluginsJSByIssues(curData, origData []byte, issues []Issue) ([]byte, in
 	return out, reverted
 }
 
-func revertNestedStrings(v any, badTargets map[string]string) (any, int) {
+func revertNestedStrings(v, orig any, bad map[badPair]bool) (any, int) {
 	count := 0
 	switch val := v.(type) {
 	case string:
-		if orig, ok := badTargets[val]; ok {
-			return orig, 1
+		origStr, ok := orig.(string)
+		if !ok || origStr == val {
+			return val, 0
 		}
-		if sub, ok := parseNestedJSON(val); ok {
-			updated, n := revertNestedStrings(sub, badTargets)
+		if bad[badPair{val, origStr}] {
+			return origStr, 1
+		}
+		sub, okCur := parseNestedJSON(val)
+		origSub, okOrig := parseNestedJSON(origStr)
+		if okCur && okOrig {
+			updated, n := revertNestedStrings(sub, origSub, bad)
 			if n > 0 {
 				if encoded, err := json.Marshal(updated); err == nil {
 					return string(encoded), n
@@ -411,17 +454,23 @@ func revertNestedStrings(v any, badTargets map[string]string) (any, int) {
 		}
 		return val, 0
 	case []any:
+		origSlice, _ := orig.([]any)
 		out := make([]any, len(val))
 		for i, item := range val {
-			u, n := revertNestedStrings(item, badTargets)
+			var origItem any
+			if i < len(origSlice) {
+				origItem = origSlice[i]
+			}
+			u, n := revertNestedStrings(item, origItem, bad)
 			out[i] = u
 			count += n
 		}
 		return out, count
 	case map[string]any:
+		origMap, _ := orig.(map[string]any)
 		out := make(map[string]any, len(val))
 		for k, item := range val {
-			u, n := revertNestedStrings(item, badTargets)
+			u, n := revertNestedStrings(item, origMap[k], bad)
 			out[k] = u
 			count += n
 		}
@@ -432,23 +481,22 @@ func revertNestedStrings(v any, badTargets map[string]string) (any, int) {
 }
 
 func healJSONByIssues(curData, origData []byte, issues []Issue) ([]byte, int) {
-	badTargets := make(map[string]string)
-	for _, it := range issues {
-		if it.Source != "" && it.Translated != "" && it.Source != it.Translated {
-			badTargets[it.Translated] = it.Source
-		}
-	}
-	if len(badTargets) == 0 {
+	bad := badPairs(issues)
+	if len(bad) == 0 {
 		return curData, 0
 	}
 	values, err := jsonedit.Strings(curData)
 	if err != nil {
 		return origData, 1
 	}
+	origByPtr, err := stringsByPointer(origData)
+	if err != nil {
+		return curData, 0
+	}
 	repl := make(map[string]string)
 	for _, v := range values {
-		if orig, ok := badTargets[v.Value]; ok {
-			repl[v.Pointer] = orig
+		if origVal, ok := origByPtr[v.Pointer]; ok && bad[badPair{v.Value, origVal}] {
+			repl[v.Pointer] = origVal
 		}
 	}
 	if len(repl) == 0 {
@@ -461,9 +509,35 @@ func healJSONByIssues(curData, origData []byte, issues []Issue) ([]byte, int) {
 	return out, len(repl)
 }
 
+// runtimeRunner executa o smoke test headless; existe como variável de pacote
+// para permitir testes unitários determinísticos de healRuntimeByBisect.
+var runtimeRunner = runRuntimeInternal
+
+func errorIssueSignatures(issues []Issue) map[string]bool {
+	sigs := make(map[string]bool)
+	for _, it := range issues {
+		if it.Severity == SeverityError {
+			sigs[string(it.Category)+"|"+it.File+"|"+it.Message] = true
+		}
+	}
+	return sigs
+}
+
+func hasNewErrorIssues(issues []Issue, baseline map[string]bool) bool {
+	for _, it := range issues {
+		if it.Severity == SeverityError && !baseline[string(it.Category)+"|"+it.File+"|"+it.Message] {
+			return true
+		}
+	}
+	return false
+}
+
 // healRuntimeByBisect usa busca binária nos arquivos modificados (e dentro do arquivo
 // culpado) para isolar erros que só aparecem durante o boot headless.
 func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot string, opts Options, candidateFiles []string, emit func(string)) []HealAction {
+	if emit == nil {
+		emit = func(string) {}
+	}
 	candidates := collectChangedCandidates(webRoot, origWebRoot, candidateFiles)
 	if len(candidates) == 0 {
 		return nil
@@ -495,28 +569,38 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 			_ = os.WriteFile(filepath.Join(webRoot, filepath.FromSlash(f.rel)), data, 0o644)
 		}
 	}
-	testClean := func(useOrig []bool) bool {
-		applyMask(useOrig)
-		rt, err := runRuntimeInternal(ctx, webRoot, opts)
-		return err == nil && rt != nil && rt.Ran && len(rt.Issues) == 0
-	}
 
-	// Se nem tudo revertido passa no runtime (ex.: erro próprio do jogo sem NW.js),
-	// restaura a tradução e não desfaz nada sem evidência.
+	// Mede os erros pré-existentes no estado original (ex.: 404 de assets mobile
+	// que não existem no build desktop) para isolar apenas erros novos da tradução.
 	allOrig := make([]bool, len(files))
 	for i := range allOrig {
 		allOrig[i] = true
 	}
-	if !testClean(allOrig) {
+	applyMask(allOrig)
+	rtOrig, err := runtimeRunner(ctx, webRoot, opts)
+	if err != nil || rtOrig == nil || !rtOrig.Ran {
 		applyMask(make([]bool, len(files)))
+		return nil
+	}
+	baseline := errorIssueSignatures(rtOrig.Issues)
+
+	testClean := func(useOrig []bool) bool {
+		applyMask(useOrig)
+		rt, err := runtimeRunner(ctx, webRoot, opts)
+		return err == nil && rt != nil && rt.Ran && !hasNewErrorIssues(rt.Issues, baseline)
+	}
+
+	// Se o estado traduzido só reproduz erros já presentes no original, restaura
+	// a tradução e não desfaz nada sem evidência.
+	if testClean(make([]bool, len(files))) {
 		emit("Auto-correção runtime: erro também ocorre nos arquivos originais; traduções preservadas")
 		return nil
 	}
 
 	// Isola o menor conjunto de arquivos culpados usando busca binária iterativa.
 	culprits := make([]bool, len(files))
-	for {
-		if testClean(culprits) {
+	for first := true; ; first = false {
+		if !first && testClean(culprits) {
 			break
 		}
 		var active []int
@@ -555,7 +639,7 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 		desc := "arquivo revertido ao original por erro em runtime"
 		reverted := 1
 		if strings.HasSuffix(strings.ToLower(f.rel), ".json") || f.rel == "js/plugins.js" {
-			if n, ok := bisectJSONStrings(ctx, webRoot, f.rel, f.cur, f.orig, opts); ok {
+			if n, ok := bisectJSONStrings(ctx, webRoot, f.rel, f.cur, f.orig, opts, baseline); ok {
 				desc = fmt.Sprintf("%d string(s) isolada(s) e revertida(s) por busca binária", n)
 				reverted = n
 			}
@@ -566,7 +650,7 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 	return actions
 }
 
-func bisectJSONStrings(ctx context.Context, webRoot, rel string, curData, origData []byte, opts Options) (int, bool) {
+func bisectJSONStrings(ctx context.Context, webRoot, rel string, curData, origData []byte, opts Options, baseline map[string]bool) (int, bool) {
 	if rel != "js/plugins.js" && !strings.HasSuffix(strings.ToLower(rel), ".json") {
 		return 0, false
 	}
@@ -627,8 +711,8 @@ func bisectJSONStrings(ctx context.Context, webRoot, rel string, curData, origDa
 		if os.WriteFile(targetPath, full, 0o644) != nil {
 			return false
 		}
-		rt, err := runRuntimeInternal(ctx, webRoot, opts)
-		return err == nil && rt != nil && rt.Ran && len(rt.Issues) == 0
+		rt, err := runtimeRunner(ctx, webRoot, opts)
+		return err == nil && rt != nil && rt.Ran && !hasNewErrorIssues(rt.Issues, baseline)
 	}
 
 	reverted := make([]bool, len(diffs))

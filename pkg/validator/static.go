@@ -467,11 +467,12 @@ func validatePluginsJS(webRoot, origWebRoot string, assets *AssetIndex, report *
 		return
 	}
 
-	var origByName map[string]map[string]any
+	var origPlugins []map[string]any
+	origByName := make(map[string]map[string]any)
 	if origWebRoot != "" {
 		if origRaw, err := os.ReadFile(filepath.Join(origWebRoot, "js", "plugins.js")); err == nil {
-			if origPlugins, err := parsePluginsArray(origRaw); err == nil {
-				origByName = make(map[string]map[string]any, len(origPlugins))
+			if parsed, err := parsePluginsArray(origRaw); err == nil {
+				origPlugins = parsed
 				for _, p := range origPlugins {
 					if name, _ := p["name"].(string); name != "" {
 						origByName[name] = p
@@ -490,11 +491,18 @@ func validatePluginsJS(webRoot, origWebRoot string, assets *AssetIndex, report *
 			name = strconv.Itoa(idx)
 		}
 		params, _ := plugin["parameters"].(map[string]any)
-		var origParams map[string]any
-		if origByName != nil {
-			if op, ok := origByName[name]; ok {
-				origParams, _ = op["parameters"].(map[string]any)
+		// A injeção preserva a ordem do array, então a mesma posição é o par exato;
+		// o nome só serve de fallback porque um plugin pode aparecer mais de uma vez
+		// com parâmetros diferentes (ex.: MOG_TitleCommands).
+		origPlugin := origByName[name]
+		if idx < len(origPlugins) {
+			if origName, _ := origPlugins[idx]["name"].(string); origName == name {
+				origPlugin = origPlugins[idx]
 			}
+		}
+		var origParams map[string]any
+		if origPlugin != nil {
+			origParams, _ = origPlugin["parameters"].(map[string]any)
 		}
 		for _, k := range sortedMapKeys(params) {
 			var origVal any

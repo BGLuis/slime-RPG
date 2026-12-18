@@ -25,6 +25,13 @@ func ValidateJS(code string) error {
 			return nil
 		}
 	}
+	// Parâmetros de plugins (ex.: condition, eval) são executados como corpo de
+	// função via new Function(code), onde "return ..." no topo é válido.
+	if strings.Contains(err.Error(), "Illegal return statement") {
+		if _, err2 := parser.ParseFile(nil, "", "(function(){\n"+trimmed+"\n})", 0); err2 == nil {
+			return nil
+		}
+	}
 	return err
 }
 

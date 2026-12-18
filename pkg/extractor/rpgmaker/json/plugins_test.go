@@ -262,6 +262,41 @@ func TestPluginsJsSkipsAssetsAndScripts(t *testing.T) {
 	}
 }
 
+func TestPluginsJsSkipsConditionAndReturnStatements(t *testing.T) {
+	ext := NewMVExtractor()
+	sampleJS := `var $plugins = [
+		{
+			"name": "EliMZ_MobileControls",
+			"status": true,
+			"parameters": {
+				"allowedPlatforms": "[\"Mobile\",\"Web Browser\"]",
+				"buttons": "[\"{\\\"key\\\":\\\"z\\\",\\\"condition\\\":\\\"return true\\\\n\\\",\\\"img\\\":\\\"ok\\\"}\",\"{\\\"key\\\":\\\"menu\\\",\\\"condition\\\":\\\"return false\\\",\\\"img\\\":\\\"menu\\\"}\"]",
+				"singlePad": "{\"condition\":\"return true\",\"img\":\"dirpad2\"}",
+				"customGuard": "return true",
+				"customGuardFalse": "return false",
+				"menuLabel": "Return to Title"
+			}
+		}
+	];`
+
+	segs, err := ext.Extract("plugins.js", []byte(sampleJS))
+	if err != nil {
+		t.Fatalf("Extract failed: %v", err)
+	}
+	got := map[string]bool{}
+	for _, s := range segs {
+		got[s.Source()] = true
+	}
+	if !got["Return to Title"] {
+		t.Errorf("esperava extrair texto de menu 'Return to Title', got=%v", got)
+	}
+	for _, unwanted := range []string{"Web Browser", "Mobile", "return true\n", "return true", "return false"} {
+		if got[unwanted] {
+			t.Errorf("não deveria extrair parâmetro técnico/JS %q, got=%v", unwanted, got)
+		}
+	}
+}
+
 func TestPluginsJsKRDMultilingualAndInlineLang(t *testing.T) {
 	ext := NewMVExtractor()
 	sampleJS := `var $plugins = [

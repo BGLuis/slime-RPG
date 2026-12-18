@@ -226,3 +226,185 @@ func condStr(cond bool, a, b string) string {
 	}
 	return b
 }
+
+// Plugins listados mais de uma vez com parâmetros distintos (ex.: MOG_TitleCommands)
+// não podem gerar falso positivo, nem levar a auto-correção a trocar valores de
+// outros plugins que apenas coincidem com o texto do issue.
+func TestHeal_DuplicatePluginNamesDoNotFlipUnrelatedValues(t *testing.T) {
+	origDir := t.TempDir()
+	gameDir := t.TempDir()
+
+	writeGame := func(root, title, script string) {
+		mustWrite(t, filepath.Join(root, "index.html"), "<html></html>")
+		mustWrite(t, filepath.Join(root, "data/System.json"), `{"gameTitle":"Test"}`)
+		mustWrite(t, filepath.Join(root, "js/plugins.js"), `var $plugins = [
+			{"name":"MOG_TitleCommands","status":true,"parameters":{"Cursor Visible":"true"}},
+			{"name":"MOG_TitleCommands","status":true,"parameters":{"Cursor Visible":"false"}},
+			{"name":"OptionEx","status":true,"parameters":{"useFastMessage":"false","useDash":"true","title":`+quoteJSON(title)+`,"ListScript":`+quoteJSON(script)+`}}
+		];`)
+	}
+	// O script quebrado vira exatamente o valor de outro parâmetro ("true"): só ele pode ser revertido.
+	writeGame(origDir, "Options", "false")
+	writeGame(gameDir, "Opções", "true")
+
+	res, err := Heal(context.Background(), gameDir, Options{OriginalDir: origDir}, nil, nil)
+	if err != nil {
+		t.Fatalf("Heal falhou: %v", err)
+	}
+	if res.Report.HasErrors() {
+		t.Fatalf("esperava jogo limpo após Heal, issues=%+v", res.Report.Issues)
+	}
+
+	got, _ := os.ReadFile(filepath.Join(gameDir, "js/plugins.js"))
+	for _, want := range []string{
+		`{"Cursor Visible":"true"}`,
+		`{"Cursor Visible":"false"}`,
+		`"useFastMessage":"false"`,
+		`"title":"Opções"`,
+		`"useDash":"true"`,
+		`"ListScript":"false"`,
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("plugins.js deveria conter %s após Heal, got:\n%s", want, got)
+		}
+	}
+}
+
+func TestValidateJS_AllowsFunctionBodyReturnAndHealsTranslatedCondition(t *testing.T) {
+	for _, code := range []string{"return true", "return true\n", "return false", "return $gameSwitches.value(1)"} {
+		if err := ValidateJS(code); err != nil {
+			t.Errorf("ValidateJS(%q) deveria aceitar corpo de função, erro: %v", code, err)
+		}
+		if !IsLikelyJS(code) {
+			t.Errorf("IsLikelyJS(%q) deveria ser true", code)
+		}
+	}
+	if msg := CheckTranslatedJS("return true", "retornar verdadeiro"); msg == "" {
+		t.Error("CheckTranslatedJS deveria detectar tradução de 'return true' para 'retornar verdadeiro'")
+	}
+
+	// GuardSegments deve proteger condition com return mesmo antes da injeção.
+	seg, _ := model.NewSegment("plugins.js#p1", "return true", model.KindMenu, map[string]any{"param": "buttons/0/condition"}, nil)
+	seg = seg.WithTarget("retornar verdadeiro")
+	guarded, warnings := GuardSegments("", "js/plugins.js", []*model.Segment{seg}, nil)
+	if len(warnings) != 1 || guarded[0].Target() != "return true" {
+		t.Fatalf("GuardSegments deveria reverter condition traduzido: target=%q warnings=%v", guarded[0].Target(), warnings)
+	}
+
+	// No original, condition com "return true" não pode gerar falso positivo;
+	// no traduzido, "retornar verdadeiro" deve ser detectado e curado seletivamente.
+	origDir := t.TempDir()
+	gameDir := t.TempDir()
+	writeGame := func(root, cond, title string) {
+		mustWrite(t, filepath.Join(root, "index.html"), "<html></html>")
+		mustWrite(t, filepath.Join(root, "data/System.json"), `{"gameTitle":"Test"}`)
+		mustWrite(t, filepath.Join(root, "js/plugins.js"), `var $plugins = [
+			{"name":"EliMZ_MobileControls","status":true,"parameters":{
+				"singlePad":`+quoteJSON(`{"condition":`+quoteJSON(cond)+`,"img":"dirpad2"}`)+`,
+				"title":`+quoteJSON(title)+`
+			}}
+		];`)
+	}
+	writeGame(origDir, "return true", "Controls")
+	writeGame(gameDir, "retornar verdadeiro", "Controles")
+
+	origRep, err := ValidateStatic(context.Background(), origDir, "")
+	if err != nil {
+		t.Fatalf("ValidateStatic(orig) falhou: %v", err)
+	}
+	if origRep.HasErrors() {
+		t.Fatalf("original com 'return true' não deveria ter erro estático, issues=%+v", origRep.Issues)
+	}
+
+	res, err := Heal(context.Background(), gameDir, Options{OriginalDir: origDir, RunRuntime: false}, nil, nil)
+	if err != nil {
+		t.Fatalf("Heal falhou: %v", err)
+	}
+	if !res.Clean || res.Report.HasErrors() {
+		t.Fatalf("esperava jogo limpo após Heal, issues=%+v", res.Report.Issues)
+	}
+	got, _ := os.ReadFile(filepath.Join(gameDir, "js/plugins.js"))
+	if !strings.Contains(string(got), `\"condition\":\"return true\"`) || !strings.Contains(string(got), `"title":"Controles"`) {
+		t.Errorf("Heal deveria reverter apenas condition e manter title, got:\n%s", got)
+	}
+}
+
+func TestHealRuntimeByBisect_IsolatesNewErrorDespitePreexistingAssets404(t *testing.T) {
+	origDir := t.TempDir()
+	gameDir := t.TempDir()
+
+	writeGame := func(root, gameTitle, badParam, goodParam string) {
+		mustWrite(t, filepath.Join(root, "index.html"), "<html></html>")
+		mustWrite(t, filepath.Join(root, "data/System.json"), `{"gameTitle":`+quoteJSON(gameTitle)+`}`)
+		mustWrite(t, filepath.Join(root, "js/plugins.js"), `var $plugins = [
+			{"name":"Mobile","status":true,"parameters":{
+				"broken":`+quoteJSON(badParam)+`,
+				"label":`+quoteJSON(goodParam)+`
+			}}
+		];`)
+	}
+	writeGame(origDir, "Original", "Web Browser", "Controls")
+	writeGame(gameDir, "Traduzido", "Navegador da Web", "Controles")
+
+	preexisting := Issue{
+		Severity: SeverityError,
+		Category: CategoryAsset,
+		File:     "img/screen_controls/ok.png",
+		Message:  "HTTP 404 ao carregar recurso no boot/runtime: img/screen_controls/ok.png",
+	}
+
+	origRunner := runtimeRunner
+	t.Cleanup(func() { runtimeRunner = origRunner })
+	runtimeRunner = func(_ context.Context, webRoot string, _ Options) (*RuntimeResult, error) {
+		raw, _ := os.ReadFile(filepath.Join(webRoot, "js/plugins.js"))
+		issues := []Issue{preexisting}
+		if strings.Contains(string(raw), "Navegador da Web") {
+			issues = append(issues, Issue{
+				Severity: SeverityError,
+				Category: CategoryRuntime,
+				Message:  "Exceção JavaScript em runtime: SyntaxError: Unexpected identifier",
+			})
+		}
+		return &RuntimeResult{Ran: true, Issues: issues}, nil
+	}
+
+	actions := healRuntimeByBisect(
+		context.Background(),
+		gameDir,
+		gameDir,
+		origDir,
+		Options{OriginalDir: origDir, RunRuntime: true},
+		[]string{"data/System.json", "js/plugins.js"},
+		nil,
+	)
+	if len(actions) != 1 || actions[0].File != "js/plugins.js" || actions[0].Reverted != 1 {
+		t.Fatalf("esperava 1 reversão cirúrgica em js/plugins.js, obteve %+v", actions)
+	}
+
+	gotPlugins, _ := os.ReadFile(filepath.Join(gameDir, "js/plugins.js"))
+	if !strings.Contains(string(gotPlugins), `"broken":"Web Browser"`) || !strings.Contains(string(gotPlugins), `"label":"Controles"`) {
+		t.Errorf("plugins.js deveria reverter apenas 'broken' e manter 'label', got:\n%s", gotPlugins)
+	}
+	gotSystem, _ := os.ReadFile(filepath.Join(gameDir, "data/System.json"))
+	if !strings.Contains(string(gotSystem), `"Traduzido"`) {
+		t.Errorf("System.json não deveria ter sido revertido, got:\n%s", gotSystem)
+	}
+
+	// Se nenhum erro novo existir (apenas o 404 pré-existente), não deve reverter nada.
+	actions = healRuntimeByBisect(
+		context.Background(),
+		gameDir,
+		gameDir,
+		origDir,
+		Options{OriginalDir: origDir, RunRuntime: true},
+		[]string{"data/System.json", "js/plugins.js"},
+		nil,
+	)
+	if len(actions) != 0 {
+		t.Fatalf("sem erros novos, não deveria gerar ações, obteve %+v", actions)
+	}
+	gotSystem, _ = os.ReadFile(filepath.Join(gameDir, "data/System.json"))
+	if !strings.Contains(string(gotSystem), `"Traduzido"`) {
+		t.Errorf("tradução deveria ser preservada quando só há erros pré-existentes, got:\n%s", gotSystem)
+	}
+}

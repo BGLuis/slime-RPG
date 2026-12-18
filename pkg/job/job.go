@@ -618,7 +618,7 @@ func (j *Job) prepare() (*detector.DetectionResult, *formats.Plan, error) {
 			return nil, nil, err
 		}
 	}
-	plan, err := formats.ForDetection(det, j.cfg.ExtractorOptions)
+	plan, err := formats.ForJob(det, j.cfg.ExtractorOptions, j.cfg.SourceLang, j.cfg.TargetLang)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -741,7 +741,7 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 // contêiner, para que o original continue disponível depois que a tradução
 // solta o substituir. Nunca sobrescreve um arquivo já presente.
 func preserveOriginal(backupDir, rel string, data []byte) {
-	if backupDir == "" {
+	if backupDir == "" || !isDir(backupDir) {
 		return
 	}
 	path := filepath.Join(backupDir, filepath.FromSlash(rel))
@@ -952,7 +952,11 @@ func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translatio
 			}
 			if rewritten {
 				statuses[rel] = metadata.StatusSuccess
-				j.updateFile(rel, event.StatusSuccess, "Fonte do jogo substituída", 0, 0)
+				msg := "Fonte do jogo substituída"
+				if strings.EqualFold(filepath.Base(rel), "plugins.js") {
+					msg = "Idioma registrado no plugin"
+				}
+				j.updateFile(rel, event.StatusSuccess, msg, 0, 0)
 				continue
 			}
 			statuses[rel] = metadata.StatusUnchanged
@@ -1200,28 +1204,43 @@ func isDir(path string) bool {
 }
 
 // onlyPreexistingRuntimeErrors verifica se os únicos erros restantes no relatório são
-// erros de runtime que já aconteciam no backup original (ex.: plugin DRM fora do NW.js).
+// erros de runtime (ex.: plugin DRM fora do NW.js ou 404 de assets ausentes) que já
+// aconteciam no backup original.
 func onlyPreexistingRuntimeErrors(ctx context.Context, backupDir string, rep *validator.Report) bool {
 	if !isDir(backupDir) || rep == nil || !rep.RuntimeRan {
 		return false
-	}
-	for _, it := range rep.Issues {
-		if it.Severity == validator.SeverityError && it.Category != validator.CategoryRuntime {
-			return false
-		}
 	}
 	origRep, err := validator.Validate(ctx, backupDir, validator.Options{RunRuntime: true})
 	if err != nil || !origRep.RuntimeRan || !origRep.HasErrors() {
 		return false
 	}
-	origMsgs := make(map[string]bool)
+	return matchesPreexistingRuntimeErrors(rep, origRep)
+}
+
+func matchesPreexistingRuntimeErrors(rep, origRep *validator.Report) bool {
+	if rep == nil || origRep == nil || !rep.RuntimeRan || !origRep.RuntimeRan || !origRep.HasErrors() {
+		return false
+	}
+	for _, it := range rep.Issues {
+		if it.Severity == validator.SeverityError &&
+			it.Category != validator.CategoryRuntime &&
+			it.Category != validator.CategoryAsset {
+			return false
+		}
+	}
+	type issueKey struct {
+		cat  validator.Category
+		file string
+		msg  string
+	}
+	origErrors := make(map[issueKey]bool)
 	for _, it := range origRep.Issues {
 		if it.Severity == validator.SeverityError {
-			origMsgs[it.Message] = true
+			origErrors[issueKey{it.Category, it.File, it.Message}] = true
 		}
 	}
 	for _, it := range rep.Issues {
-		if it.Severity == validator.SeverityError && !origMsgs[it.Message] {
+		if it.Severity == validator.SeverityError && !origErrors[issueKey{it.Category, it.File, it.Message}] {
 			return false
 		}
 	}

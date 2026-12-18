@@ -528,3 +528,101 @@ func TestControlVariableConcatenationRoundtrip(t *testing.T) {
 		t.Errorf("expressão deveria continuar concatenando a variável: %s", out)
 	}
 }
+
+func TestMVPluginCommandsExtendedRoundtrip(t *testing.T) {
+	raw := mapWithCommands(
+		`{"code":356,"parameters":["RV_ADD \"ショップ\" 1 UI_SENTAKUSI2"]},` +
+			`{"code":356,"parameters":["LogMessage <yellow>「ふぅ……」</yellow>"]},` +
+			`{"code":356,"parameters":["Result_AddMsg 手に入れたカード 310 300 40 4 fade"]},` +
+			`{"code":356,"parameters":["LL_GalgeChoiceWindowMV setChoices イージー,ノーマル,ハード"]},` +
+			`{"code":356,"parameters":["PA_INIT 6 4 連番 0"]}`)
+
+	ext := json.NewMVExtractor()
+	segs, err := ext.Extract("Map001.json", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSources := []string{"ショップ", `<yellow>「ふぅ……」</yellow>`, "手に入れたカード", "イージー", "ノーマル", "ハード"}
+	var gotSources []string
+	for _, s := range segs {
+		gotSources = append(gotSources, s.Source())
+	}
+	if !slices.Equal(gotSources, wantSources) {
+		t.Fatalf("Extract = %q, want %q", gotSources, wantSources)
+	}
+
+	tr := map[string]string{
+		"ショップ":                    `Loja "Principal"`,
+		`<yellow>「ふぅ……」</yellow>`: `<yellow>"Ufa..."</yellow>`,
+		"手に入れたカード":                "Cartas obtidas",
+		"イージー":                    "Modo Fácil",
+		"ノーマル":                    "Normal, Padrão",
+		"ハード":                     "Difícil",
+	}
+	for i, s := range segs {
+		segs[i] = s.WithTarget(tr[s.Source()])
+	}
+	out, err := ext.Inject("Map001.json", []byte(raw), segs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json_std.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("JSON inválido após inject: %v", err)
+	}
+	sOut := string(out)
+	for _, expect := range []string{
+		`RV_ADD \"Loja 'Principal'\" 1 UI_SENTAKUSI2`,
+		`LogMessage <yellow>\"Ufa...\"</yellow>`,
+		"Result_AddMsg Cartas\u00A0obtidas 310 300 40 4 fade",
+		"LL_GalgeChoiceWindowMV setChoices Modo\u00A0Fácil,Normal，\u00A0Padrão,Difícil",
+		`PA_INIT 6 4 連番 0`,
+	} {
+		if !strings.Contains(sOut, expect) {
+			t.Errorf("esperava conter %q em:\n%s", expect, sOut)
+		}
+	}
+}
+
+func TestMultilineScriptSetValueRoundtrip(t *testing.T) {
+	raw := mapWithCommands(
+		`{"code":355,"parameters":["$gameVariables.setValue(20,"]},` +
+			`{"code":655,"parameters":["    \"エナジー：\" + $gameVariables.value(31) + \"\\n\" +"]},` +
+			`{"code":655,"parameters":["    \"体力　　：\" + $gameVariables.value(33) + \"% \\n\""]},` +
+			`{"code":655,"parameters":[");"]},` +
+			`{"code":355,"parameters":["b.labelMode = \"cur/max\"; // \"cur/max\" または \"cur\""]}`)
+
+	ext := json.NewMVExtractor()
+	segs, err := ext.Extract("Map001.json", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotSources []string
+	for _, s := range segs {
+		gotSources = append(gotSources, s.Source())
+	}
+	want := []string{"エナジー：", "体力\u3000\u3000："}
+	if !slices.Equal(gotSources, want) {
+		t.Fatalf("Extract = %q, want %q", gotSources, want)
+	}
+	segs[0] = segs[0].WithTarget("Energia:")
+	segs[1] = segs[1].WithTarget("HP:")
+	out, err := ext.Inject("Map001.json", []byte(raw), segs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json_std.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("JSON inválido após inject: %v", err)
+	}
+	sOut := string(out)
+	if !strings.Contains(sOut, `\"Energia:\" + $gameVariables.value(31) + \"\\n\" +`) {
+		t.Errorf("primeira linha 655 inesperada:\n%s", sOut)
+	}
+	if !strings.Contains(sOut, `\"HP:\" + $gameVariables.value(33) + \"% \\n\"`) {
+		t.Errorf("segunda linha 655 inesperada:\n%s", sOut)
+	}
+	if !strings.Contains(sOut, `\"cur/max\" または \"cur\"`) {
+		t.Errorf("comentário JS foi alterado indevidamente:\n%s", sOut)
+	}
+}

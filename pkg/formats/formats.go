@@ -16,6 +16,7 @@ import (
 	csvx "github.com/BGLuis/slime-rpg/pkg/extractor/csv"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/genericjson"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/hakubox"
 	rpgjson "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rvdata"
@@ -68,6 +69,7 @@ type Plan struct {
 	wolf    *wolfrpg.Extractor
 	dataRel string
 	godot   *godot.Game
+	hakubox *hakubox.Plan
 }
 
 // Close libera os contêineres abertos pelo plano.
@@ -105,7 +107,12 @@ func (p *Plan) Rebuild(processDir string) error {
 		}
 	}
 	if p.godot != nil {
-		return p.godot.Rebuild(processDir)
+		if err := p.godot.Rebuild(processDir); err != nil {
+			return err
+		}
+	}
+	if p.hakubox != nil {
+		return p.hakubox.CloneLocalizedImages(processDir)
 	}
 	return nil
 }
@@ -268,6 +275,13 @@ func ForceExtractor(det *detector.DetectionResult, name string) (*detector.Detec
 // ForDetection monta o plano para o jogo detectado. Um único arquivo vira um
 // plano com raiz na pasta que o contém. opts são as ExtractorOptions do job.
 func ForDetection(det *detector.DetectionResult, opts map[string]string) (*Plan, error) {
+	return ForJob(det, opts, "", "")
+}
+
+// ForJob monta o plano levando em conta o par de idiomas do job (necessário
+// para plugins multi-idioma como Hakubox_Translate, cujo arquivo-alvo depende
+// de tgtLang e o dicionário-fonte depende de srcLang).
+func ForJob(det *detector.DetectionResult, opts map[string]string, srcLang, tgtLang string) (*Plan, error) {
 	if err := ValidateOptions(opts); err != nil {
 		return nil, err
 	}
@@ -317,6 +331,12 @@ func ForDetection(det *detector.DetectionResult, opts map[string]string) (*Plan,
 			return nil, err
 		}
 		return plan, nil
+	}
+	if det.Engine == detector.EngineRPGMakerMV || det.Engine == detector.EngineRPGMakerMZ {
+		if hkInfo, ok := hakubox.Detect(plan.Root, det.DataDir); ok {
+			plan.addHakubox(hkInfo, srcLang, tgtLang)
+			return plan, nil
+		}
 	}
 	for _, dir := range scanDirs(det) {
 		plan.addTree(dir, format)
@@ -384,6 +404,24 @@ func (p *Plan) addANToolkit(det *detector.DetectionResult, format Format, slotOv
 		},
 	})
 	return nil
+}
+
+func (p *Plan) addHakubox(info *hakubox.Info, srcLang, tgtLang string) {
+	hkPlan := info.NewPlan(srcLang, tgtLang)
+	hkFmt := hakuboxFormat{
+		x: &hakubox.Extractor{
+			TargetRel:  hkPlan.TargetRel,
+			PluginsRel: info.PluginsRel,
+			Target:     hkPlan.Target,
+		},
+	}
+	p.Format = hkFmt
+	p.hakubox = hkPlan
+	p.Files = []File{
+		{Rel: hkPlan.TargetRel, Format: hkFmt, Read: hkPlan.ReadSourceDict},
+		{Rel: info.PluginsRel, Format: hkFmt},
+	}
+	slices.SortFunc(p.Files, func(a, b File) int { return strings.Compare(a.Rel, b.Rel) })
 }
 
 // addGodot inclui no plano os JSON e scripts dos pacotes .pck. Eles são lidos de dentro
@@ -511,6 +549,24 @@ func (f rpgMaker) Inject(rel string, data []byte, segs []*model.Segment, _, _ st
 	return f.x.Inject(rel, data, segs)
 }
 func (rpgMaker) Masker() *masking.Masker { return masking.NewMaskerWith(rpgtext.MaskMatchers()...) }
+
+type hakuboxFormat struct{ x *hakubox.Extractor }
+
+func (hakuboxFormat) Name() string              { return "rpgmaker" }
+func (hakuboxFormat) Extensions() []string      { return []string{"json", "js"} }
+func (f hakuboxFormat) Handles(rel string) bool { return f.x.CanHandle(rel) }
+func (f hakuboxFormat) Extract(rel string, data []byte, _, _ string) ([]*model.Segment, error) {
+	return f.x.Extract(rel, data)
+}
+func (f hakuboxFormat) Inject(rel string, data []byte, segs []*model.Segment, _, _ string) ([]byte, error) {
+	return f.x.Inject(rel, data, segs)
+}
+func (f hakuboxFormat) Rewrite(rel string, data []byte) ([]byte, bool, error) {
+	return f.x.Rewrite(rel, data)
+}
+func (hakuboxFormat) Masker() *masking.Masker {
+	return masking.NewMaskerWith(hakubox.MaskMatchers()...)
+}
 
 type rvData struct{ x *rvdata.Extractor }
 

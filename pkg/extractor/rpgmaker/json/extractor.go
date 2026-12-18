@@ -354,8 +354,8 @@ func forEachEntry(container any, fn func(key string, value any)) {
 }
 
 func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix string, list []any) {
-	for cmdIdx, cmdRaw := range list {
-		cmd, ok := cmdRaw.(map[string]any)
+	for cmdIdx := 0; cmdIdx < len(list); cmdIdx++ {
+		cmd, ok := list[cmdIdx].(map[string]any)
 		if !ok {
 			continue
 		}
@@ -416,15 +416,18 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 			if text, ok := param(1); ok {
 				c.addSpans(id, ptr+"/1", rpgtext.ChoiceSpans(text), model.KindChoice, ctx)
 			}
-		case CodeScript, CodeScriptMore:
+		case CodeScript:
+			if text, ok := param(0); ok {
+				consumed := e.extractScriptBlock(c, idPrefix, ptrPrefix, list, cmdIdx, text)
+				cmdIdx += consumed
+			}
+		case CodeScriptMore:
 			if text, ok := param(0); ok {
 				c.addSpans(id, ptr+"/0", rpgtext.ScriptSpans(text), model.KindScript, ctx)
 			}
 		case CodePluginMV:
 			if text, ok := param(0); ok {
-				if sp, ok := rpgtext.PluginMVSpan(text); ok {
-					c.addSpan(id, ptr+"/0", sp, model.KindScript, ctx())
-				}
+				c.addSpans(id, ptr+"/0", rpgtext.PluginMVSpans(text), model.KindScript, ctx)
 			}
 		case CodePluginMZ:
 			if len(params) > 3 {
@@ -456,6 +459,81 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 			}
 		}
 	}
+}
+
+// extractScriptBlock une um comando Script (355) às suas linhas de continuação
+// (655) para reconhecer chamadas multilinha (ex.: $gameVariables.setValue) e
+// devolve quantos comandos 655 consecutivos foram consumidos.
+func (e *MVExtractor) extractScriptBlock(c *collector, idPrefix, ptrPrefix string, list []any, startIdx int, firstLine string) int {
+	type scriptLine struct {
+		cmdIdx int
+		code   int
+		start  int
+		end    int
+	}
+	var b strings.Builder
+	b.WriteString(firstLine)
+	lines := []scriptLine{{cmdIdx: startIdx, code: CodeScript, start: 0, end: len(firstLine)}}
+
+	consumed := 0
+	for next := startIdx + 1; next < len(list); next++ {
+		nextCmd, ok := list[next].(map[string]any)
+		if !ok {
+			break
+		}
+		codeFloat, ok := nextCmd["code"].(float64)
+		if !ok || int(codeFloat) != CodeScriptMore {
+			break
+		}
+		nextParams, ok := nextCmd["parameters"].([]any)
+		if !ok || len(nextParams) == 0 {
+			break
+		}
+		lineText, ok := nextParams[0].(string)
+		if !ok {
+			break
+		}
+		b.WriteByte('\n')
+		start := b.Len()
+		b.WriteString(lineText)
+		lines = append(lines, scriptLine{cmdIdx: next, code: CodeScriptMore, start: start, end: b.Len()})
+		consumed++
+	}
+
+	spans := rpgtext.ScriptSpans(b.String())
+	if len(spans) == 0 {
+		return consumed
+	}
+
+	perLine := make([][]rpgtext.Span, len(lines))
+	lineIdx := 0
+	for _, sp := range spans {
+		for lineIdx < len(lines) && sp.Start > lines[lineIdx].end {
+			lineIdx++
+		}
+		if lineIdx >= len(lines) || sp.Start < lines[lineIdx].start || sp.End > lines[lineIdx].end {
+			continue
+		}
+		local := sp
+		local.Start -= lines[lineIdx].start
+		local.End -= lines[lineIdx].start
+		perLine[lineIdx] = append(perLine[lineIdx], local)
+	}
+
+	for i, line := range lines {
+		if len(perLine[i]) == 0 {
+			continue
+		}
+		lineCode := line.code
+		c.addSpans(
+			fmt.Sprintf("%s/cmd:%d", idPrefix, line.cmdIdx),
+			fmt.Sprintf("%s/%d/parameters/0", ptrPrefix, line.cmdIdx),
+			perLine[i],
+			model.KindScript,
+			func() map[string]any { return map[string]any{"code": lineCode} },
+		)
+	}
+	return consumed
 }
 
 // addPluginArgs extrai os argumentos de texto de um comando de plugin MZ. Um

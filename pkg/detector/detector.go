@@ -341,6 +341,7 @@ func sampleLanguage(dir, ext string) (string, int) {
 	}
 
 	var sample strings.Builder
+	readFiles := 0
 	for _, e := range entries {
 		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ext) {
 			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
@@ -351,8 +352,9 @@ func sampleLanguage(dir, ext string) (string, int) {
 				data = data[:5000]
 			}
 			sample.Write(data)
-			cjk, latin := countScripts(sample.String())
-			if cjk >= 5 || latin > 50 {
+			readFiles++
+			han, kana, hangul, _ := countScripts(sample.String())
+			if kana >= 5 || hangul >= 5 || (han >= 50 && kana == 0) || readFiles >= 8 {
 				break
 			}
 		}
@@ -361,19 +363,31 @@ func sampleLanguage(dir, ext string) (string, int) {
 }
 
 func languageOf(sample string) (string, int) {
-	if cjk, _ := countScripts(sample); cjk >= 5 {
+	han, kana, hangul, _ := countScripts(sample)
+	switch {
+	case kana >= 3 || (kana > 0 && han+kana >= 5):
 		return "ja", 96
+	case hangul >= 5:
+		return "ko", 96
+	case han >= 5:
+		return "zh-CN", 92
+	default:
+		return "en", 80
 	}
-	return "en", 80
 }
 
-func countScripts(sample string) (cjk, latin int) {
+func countScripts(sample string) (han, kana, hangul, latin int) {
 	for _, r := range sample {
-		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
-			cjk++
-		} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+		switch {
+		case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+			kana++
+		case unicode.Is(unicode.Hangul, r):
+			hangul++
+		case unicode.Is(unicode.Han, r):
+			han++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
 			latin++
 		}
 	}
-	return cjk, latin
+	return han, kana, hangul, latin
 }

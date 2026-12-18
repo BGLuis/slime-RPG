@@ -131,3 +131,95 @@ func TestControlVarConcatenationTranslatesEachLiteral(t *testing.T) {
 		t.Errorf("injeção deve manter a expressão válida:\n got: %s\nwant: %s", got, want)
 	}
 }
+
+func TestPluginMVSpansAndSafeEncoding(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{`RV_ADD "ショップ" 1 UI_SENTAKUSI2`, []string{"ショップ"}},
+		{`RV_ADD "0章:エナジーを奪う敵。" 1 UI_SENTAKUSI `, []string{"0章:エナジーを奪う敵。"}},
+		{`LogMessage <yellow>「ふぅ……ふっ……」</yellow>`, []string{`<yellow>「ふぅ……ふっ……」</yellow>`}},
+		{`logmessage <#00ffcc>特殊な色！</color>`, []string{`<#00ffcc>特殊な色！</color>`}},
+		{`Result_AddEx クリア時間　\V[44].s 870 70 25 1 none`, []string{`クリア時間　\V[44].s`}},
+		{`Result_AddMsg 手に入れたカード 310 300 40 4 fade`, []string{"手に入れたカード"}},
+		{`LL_GalgeChoiceWindowMV setChoices イージー,ノーマル,ハード`, []string{"イージー", "ノーマル", "ハード"}},
+		{`LL_GalgeChoiceWindowMV setMessageText 難易度を選択`, []string{"難易度を選択"}},
+		// Comandos técnicos não podem ser extraídos
+		{`PA_INIT 6 4 連番 0`, nil},
+		{`RV_CLEAR`, nil},
+		{`RV_SETUP UI_SENTAKUSI 600 320 23 4 21 20`, nil},
+		{`PicButtonAdd 65 25 UI_MENU_B1A idou1 idou1 1.02 pointer`, nil},
+		{`LL_GalgeChoiceWindowMV setItemHeight 30`, nil},
+	}
+	for _, c := range cases {
+		if got := spanSources(PluginMVSpans(c.in)); !slices.Equal(got, c.want) {
+			t.Errorf("PluginMVSpans(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+
+	// RV_ADD não pode quebrar o delimitador de aspas no parseArgs
+	rv := `RV_ADD "ショップ" 1 UI_SENTAKUSI2`
+	rvSp := PluginMVSpans(rv)[0]
+	if got := rv[:rvSp.Start] + rvSp.Encode(`Loja "especial"`) + rv[rvSp.End:]; got != `RV_ADD "Loja 'especial'" 1 UI_SENTAKUSI2` {
+		t.Errorf("RV_ADD encode = %q", got)
+	}
+
+	// Result_AddMsg não pode introduzir espaço ASCII (MV faz split(" "))
+	res := `Result_AddMsg 手に入れたカード 310 300 40 4 fade`
+	resSp := PluginMVSpans(res)[0]
+	gotRes := res[:resSp.Start] + resSp.Encode("Cartas obtidas") + res[resSp.End:]
+	if gotRes != "Result_AddMsg Cartas\u00A0obtidas 310 300 40 4 fade" {
+		t.Errorf("Result_AddMsg encode = %q", gotRes)
+	}
+	if fields := strings.Split(gotRes, " "); len(fields) != 7 || fields[2] != "310" {
+		t.Errorf("Result_AddMsg split(\" \") quebrou argumentos: %q", fields)
+	}
+
+	// LL_GalgeChoiceWindowMV setChoices protege tanto espaço ASCII quanto vírgula
+	ch := `LL_GalgeChoiceWindowMV setChoices お願いします,先に簡単にあらすじを教えて`
+	chSpans := PluginMVSpans(ch)
+	if len(chSpans) != 2 {
+		t.Fatalf("esperava 2 spans, obteve %v", chSpans)
+	}
+	gotCh := ch
+	gotCh = gotCh[:chSpans[1].Start] + chSpans[1].Encode("Primeiro, conte o resumo") + gotCh[chSpans[1].End:]
+	gotCh = gotCh[:chSpans[0].Start] + chSpans[0].Encode("Por favor") + gotCh[chSpans[0].End:]
+	parts := strings.Split(gotCh, " ")
+	if len(parts) != 3 {
+		t.Fatalf("setChoices split(\" \") quebrou args: %q", parts)
+	}
+	if opts := strings.Split(parts[2], ","); len(opts) != 2 || opts[0] != "Por\u00A0favor" || opts[1] != "Primeiro，\u00A0conte\u00A0o\u00A0resumo" {
+		t.Errorf("setChoices split(\",\") incorreto: %q", opts)
+	}
+}
+
+func TestMaskPreservesHexColorTags(t *testing.T) {
+	m := masking.NewMaskerWith(MaskMatchers()...)
+	in := `<#00ffcc>特殊な色！</color> e <yellow>「ふぅ」</yellow>`
+	masked, mapping := m.Mask(in)
+	if strings.Contains(masked, "#00ffcc") || strings.Contains(masked, "yellow") || strings.Contains(masked, "/color") {
+		t.Errorf("tags de cor vazaram para o tradutor: %q", masked)
+	}
+	if restored, err := m.Unmask(masked, mapping); err != nil || restored != in {
+		t.Errorf("Unmask(%q) = (%q, %v), want %q", masked, restored, err, in)
+	}
+}
+
+func TestScriptSpansGameVariablesSetValue(t *testing.T) {
+	block := strings.Join([]string{
+		`$gameVariables.setValue(20,`,
+		`    "エナジー：" + $gameVariables.value(31) + "\n" + // 既定`,
+		`    "体力　　：" + $gameVariables.value(33) + "% \n" +`,
+		`    ($gameVariables.value(5) === "flag_ok" ? "絶頂回数：" : "通常")`,
+		`);`,
+		`b.labelMode = "cur/max"; // "cur/max" または "cur"`,
+		`$gameVariables.setValue(1, "normal");`,
+		`$gameVariables.setValue(5, text + (text ? "\n" : "") + "被虐思想");`,
+	}, "\n")
+
+	want := []string{"エナジー：", "体力\u3000\u3000：", "絶頂回数：", "通常", "被虐思想"}
+	if got := spanSources(ScriptSpans(block)); !slices.Equal(got, want) {
+		t.Errorf("ScriptSpans(block) = %q, want %q", got, want)
+	}
+}
