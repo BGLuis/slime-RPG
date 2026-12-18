@@ -21,16 +21,17 @@ var (
 type GameEngine string
 
 const (
-	EngineRPGMakerMZ     GameEngine = "RPG Maker MZ"
-	EngineRPGMakerMV     GameEngine = "RPG Maker MV"
-	EngineRPGMakerVXAce  GameEngine = "RPG Maker VX Ace"
-	EngineRPGMakerXP     GameEngine = "RPG Maker XP"
-	EngineWolfRPG        GameEngine = "WOLF RPG"
-	EngineUnityANToolkit GameEngine = "Unity (ANToolkit)"
-	EngineGodot          GameEngine = "Godot"
-	EngineCSV            GameEngine = "CSV"
-	EngineJSON           GameEngine = "JSON"
-	EngineUnknown        GameEngine = "Desconhecido"
+	EngineRPGMakerMZ        GameEngine = "RPG Maker MZ"
+	EngineRPGMakerMV        GameEngine = "RPG Maker MV"
+	EngineRPGMakerVXAce     GameEngine = "RPG Maker VX Ace"
+	EngineRPGMakerXP        GameEngine = "RPG Maker XP"
+	EngineWolfRPG           GameEngine = "WOLF RPG"
+	EngineUnityANToolkit    GameEngine = "Unity (ANToolkit)"
+	EngineUnityLocalization GameEngine = "Unity (Localization)"
+	EngineGodot             GameEngine = "Godot"
+	EngineCSV               GameEngine = "CSV"
+	EngineJSON              GameEngine = "JSON"
+	EngineUnknown           GameEngine = "Desconhecido"
 )
 
 // MetaRecord reflete o arquivo .slime/meta.json criado após cada tradução.
@@ -127,6 +128,19 @@ func Detect(targetPath string) (*DetectionResult, error) {
 				FileCount:    1,
 				Description:  "Arquivo de localização Unity (ANToolkit)",
 			}, nil
+		case ".bundle":
+			if data, err := os.ReadFile(cleanPath); err == nil && unity.IsLocalizationBundle(data) {
+				return &DetectionResult{
+					GamePath:                cleanPath,
+					GameName:                gameName,
+					DataDir:                 filepath.Dir(cleanPath),
+					Engine:                  EngineUnityLocalization,
+					ProbableLang:            unity.ProbableLangForBundle(cleanPath),
+					LangDetectionConfidence: 95,
+					FileCount:               1,
+					Description:             "Bundle de localização Unity (StringTable)",
+				}, nil
+			}
 		}
 	}
 
@@ -225,6 +239,21 @@ func Detect(targetPath string) (*DetectionResult, error) {
 		res.ProbableLang = "en"
 		res.LangDetectionConfidence = 95
 		res.Description = "Unity (ANToolkit) · dados em " + filepath.Base(unityDataDir)
+		return res, nil
+	}
+
+	// Detecta Unity (Unity.Localization StringTable)
+	if unityDataDir, bundles, ok := unity.IsLocalizationGame(cleanPath); ok {
+		chosen, err := unity.SelectLocalizationBundle(bundles, "", "")
+		if err != nil {
+			chosen = bundles[0]
+		}
+		res.DataDir = unityDataDir
+		res.Engine = EngineUnityLocalization
+		res.FileCount = 1
+		res.ProbableLang = unity.ProbableLangForBundle(chosen)
+		res.LangDetectionConfidence = 95
+		res.Description = "Unity (Localization) · dados em " + filepath.Base(unityDataDir)
 		return res, nil
 	}
 

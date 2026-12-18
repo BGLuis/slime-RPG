@@ -21,6 +21,23 @@ type BundleEntry struct {
 	Data []byte
 }
 
+// UnityFSEntry representa uma entrada completa dentro de um arquivo UnityFS.
+type UnityFSEntry struct {
+	Path  string
+	Flags uint32
+	Data  []byte
+}
+
+// UnityFSArchive guarda cabeçalho, metadados e entradas de um bundle UnityFS.
+type UnityFSArchive struct {
+	FormatVersion        uint32
+	VersionPlayer        string
+	VersionEngine        string
+	Flags                uint32
+	UncompressedDataHash [16]byte
+	Entries              []UnityFSEntry
+}
+
 type blockInfo struct {
 	uncompressedSize uint32
 	compressedSize   uint32
@@ -37,6 +54,26 @@ type dirEntry struct {
 // ReadUnityFS lê um arquivo .bundle UnityFS e devolve apenas os arquivos
 // internos que podem ser SerializedFiles (ignorando .resS/.resource).
 func ReadUnityFS(data []byte) ([]BundleEntry, error) {
+	arch, err := readUnityFSInternal(data, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(arch.Entries) == 0 {
+		return nil, nil
+	}
+	entries := make([]BundleEntry, len(arch.Entries))
+	for i, e := range arch.Entries {
+		entries[i] = BundleEntry{Path: e.Path, Data: e.Data}
+	}
+	return entries, nil
+}
+
+// ReadUnityFSArchive lê um arquivo .bundle UnityFS completo com metadados e todas as entradas.
+func ReadUnityFSArchive(data []byte) (*UnityFSArchive, error) {
+	return readUnityFSInternal(data, false)
+}
+
+func readUnityFSInternal(data []byte, skipResources bool) (*UnityFSArchive, error) {
 	r := newBinReader(data, false)
 	sig, err := r.readCString()
 	if err != nil {
@@ -49,7 +86,7 @@ func ReadUnityFS(data []byte) ([]BundleEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = r.readCString() // version_player
+	verPlayer, err := r.readCString()
 	if err != nil {
 		return nil, err
 	}
@@ -103,9 +140,18 @@ func ReadUnityFS(data []byte) ([]BundleEntry, error) {
 	}
 
 	ir := newBinReader(blocksInfoRaw, false)
-	if _, err := ir.readBytes(16); err != nil { // uncompressedDataHash
+	hashBytes, err := ir.readBytes(16)
+	if err != nil {
 		return nil, err
 	}
+	arch := &UnityFSArchive{
+		FormatVersion: formatVer,
+		VersionPlayer: verPlayer,
+		VersionEngine: verEngine,
+		Flags:         flags,
+	}
+	copy(arch.UncompressedDataHash[:], hashBytes)
+
 	blockCount, err := ir.readInt32()
 	if err != nil {
 		return nil, err
@@ -152,17 +198,19 @@ func ReadUnityFS(data []byte) ([]BundleEntry, error) {
 		nodes[i] = dirEntry{offset: off, size: sz, flags: fl, path: p}
 	}
 
-	// Só descomprime os blocos necessários para ler os nodes SerializedFile (pula .resS/.resource).
+	// Quando skipResources está ativo, só descomprime blocos necessários para SerializedFiles.
 	var wantNodes []dirEntry
 	for _, n := range nodes {
-		ext := strings.ToLower(filepath.Ext(n.path))
-		if ext == ".ress" || ext == ".resource" {
-			continue
+		if skipResources {
+			ext := strings.ToLower(filepath.Ext(n.path))
+			if ext == ".ress" || ext == ".resource" {
+				continue
+			}
 		}
 		wantNodes = append(wantNodes, n)
 	}
 	if len(wantNodes) == 0 {
-		return nil, nil
+		return arch, nil
 	}
 
 	r.pos = blocksStart
@@ -210,7 +258,7 @@ func ReadUnityFS(data []byte) ([]BundleEntry, error) {
 		decompCache[i] = out
 	}
 
-	var entries []BundleEntry
+	entries := make([]UnityFSEntry, 0, len(wantNodes))
 	for _, n := range wantNodes {
 		buf := make([]byte, n.size)
 		nEnd := n.offset + n.size
@@ -224,9 +272,10 @@ func ReadUnityFS(data []byte) ([]BundleEntry, error) {
 			ovEnd := min64(nEnd, bEnd)
 			copy(buf[ovStart-n.offset:ovEnd-n.offset], decompCache[i][ovStart-bStart:ovEnd-bStart])
 		}
-		entries = append(entries, BundleEntry{Path: n.path, Data: buf})
+		entries = append(entries, UnityFSEntry{Path: n.path, Flags: n.flags, Data: buf})
 	}
-	return entries, nil
+	arch.Entries = entries
+	return arch, nil
 }
 
 func decompressBundleBlock(src []byte, uncompressedSize, compType int) ([]byte, error) {

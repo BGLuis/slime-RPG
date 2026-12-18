@@ -1,11 +1,14 @@
 package detector
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 )
 
 func TestDetect_RPGMakerMZ(t *testing.T) {
@@ -145,6 +148,147 @@ func TestDetect_UnityANToolkit(t *testing.T) {
 	if resFile.Engine != EngineUnityANToolkit {
 		t.Fatalf("Engine(.tjson) = %q, want %q", resFile.Engine, EngineUnityANToolkit)
 	}
+}
+
+func TestDetect_UnityLocalization(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "OfficeGame")
+	aaDir := filepath.Join(root, "OfficeGame_Data", "StreamingAssets", "aa", "StandaloneWindows64")
+	managed := filepath.Join(root, "OfficeGame_Data", "Managed")
+	if err := os.MkdirAll(aaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(managed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managed, "Unity.Localization.dll"), []byte("Unity.Localization"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enBundlePath := filepath.Join(aaDir, "localization-string-tables-english_assets_all.bundle")
+	jaBundlePath := filepath.Join(aaDir, "localization-string-tables-日本語_assets_all.bundle")
+	if err := os.WriteFile(enBundlePath, buildMinimalLocBundle(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jaBundlePath, buildMinimalLocBundle(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Detect(root)
+	if err != nil {
+		t.Fatalf("Detect failed: %v", err)
+	}
+	if res.Engine != EngineUnityLocalization {
+		t.Fatalf("Engine = %q, want %q", res.Engine, EngineUnityLocalization)
+	}
+	if res.ProbableLang != "en" || res.GameName != "OfficeGame" {
+		t.Fatalf("unexpected detection result: %+v", res)
+	}
+
+	resFile, err := Detect(jaBundlePath)
+	if err != nil {
+		t.Fatalf("Detect(.bundle) failed: %v", err)
+	}
+	if resFile.Engine != EngineUnityLocalization || resFile.ProbableLang != "ja" {
+		t.Fatalf("Detect(.bundle) = %+v, want Unity (Localization) ja", resFile)
+	}
+}
+
+func buildMinimalLocBundle(t *testing.T) []byte {
+	t.Helper()
+	type ttNode struct {
+		lvl  uint8
+		t, n string
+	}
+	nodes := []ttNode{
+		{0, "MonoBehaviour", "Base"},
+		{1, "LocaleIdentifier", "m_LocaleId"},
+		{1, "PPtr<$SharedTableData>", "m_SharedData"},
+		{1, "TableEntryData", "m_TableData"},
+		{2, "Array", "Array"},
+		{3, "int", "size"},
+		{3, "TableEntryData", "data"},
+		{4, "SInt64", "m_Id"},
+		{4, "string", "m_Localized"},
+	}
+	var sb bytes.Buffer
+	offs := map[string]uint32{}
+	add := func(s string) uint32 {
+		if o, ok := offs[s]; ok {
+			return o
+		}
+		o := uint32(sb.Len())
+		offs[s] = o
+		sb.WriteString(s)
+		sb.WriteByte(0)
+		return o
+	}
+	tOff := make([]uint32, len(nodes))
+	nOff := make([]uint32, len(nodes))
+	for i, nd := range nodes {
+		tOff[i] = add(nd.t)
+		nOff[i] = add(nd.n)
+	}
+
+	var meta bytes.Buffer
+	_ = binary.Write(&meta, binary.BigEndian, uint32(0))
+	_ = binary.Write(&meta, binary.BigEndian, uint32(0))
+	_ = binary.Write(&meta, binary.BigEndian, uint32(22))
+	_ = binary.Write(&meta, binary.BigEndian, uint32(0))
+	meta.WriteByte(0)
+	meta.Write([]byte{0, 0, 0})
+	_ = binary.Write(&meta, binary.BigEndian, uint32(0))
+	_ = binary.Write(&meta, binary.BigEndian, int64(0))
+	_ = binary.Write(&meta, binary.BigEndian, int64(0))
+	_ = binary.Write(&meta, binary.BigEndian, int64(0))
+	meta.WriteString("6000.2.7f2")
+	meta.WriteByte(0)
+	_ = binary.Write(&meta, binary.LittleEndian, int32(19))
+	meta.WriteByte(1)
+	_ = binary.Write(&meta, binary.LittleEndian, int32(1))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(114))
+	meta.WriteByte(0)
+	_ = binary.Write(&meta, binary.LittleEndian, int16(0))
+	meta.Write(make([]byte, 32))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(len(nodes)))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(sb.Len()))
+	for i, nd := range nodes {
+		_ = binary.Write(&meta, binary.LittleEndian, uint16(1))
+		meta.WriteByte(nd.lvl)
+		meta.WriteByte(0)
+		_ = binary.Write(&meta, binary.LittleEndian, tOff[i])
+		_ = binary.Write(&meta, binary.LittleEndian, nOff[i])
+		_ = binary.Write(&meta, binary.LittleEndian, int32(-1))
+		_ = binary.Write(&meta, binary.LittleEndian, int32(i))
+		_ = binary.Write(&meta, binary.LittleEndian, int32(0))
+		_ = binary.Write(&meta, binary.LittleEndian, uint64(0))
+	}
+	meta.Write(sb.Bytes())
+	_ = binary.Write(&meta, binary.LittleEndian, int32(0))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(1))
+	for meta.Len()%4 != 0 {
+		meta.WriteByte(0)
+	}
+	_ = binary.Write(&meta, binary.LittleEndian, int64(10))
+	_ = binary.Write(&meta, binary.LittleEndian, int64(0))
+	_ = binary.Write(&meta, binary.LittleEndian, uint32(4))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(0))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(0))
+	_ = binary.Write(&meta, binary.LittleEndian, int32(0))
+	for meta.Len()%16 != 0 {
+		meta.WriteByte(0)
+	}
+	do := int64(meta.Len())
+	sf := append(meta.Bytes(), 0, 0, 0, 0)
+	binary.BigEndian.PutUint32(sf[20:24], uint32(do-48))
+	binary.BigEndian.PutUint64(sf[24:32], uint64(len(sf)))
+	binary.BigEndian.PutUint64(sf[32:40], uint64(do))
+	out, err := unity.WriteUnityFS(&unity.UnityFSArchive{
+		FormatVersion: 8, VersionPlayer: "5.x.x", VersionEngine: "6000.2.7f2", Flags: 0x243,
+		Entries: []unity.UnityFSEntry{{Path: "CAB-test", Flags: 4, Data: sf}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func TestDetect_GodotSamplesLanguageInsideThePack(t *testing.T) {

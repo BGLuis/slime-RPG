@@ -44,6 +44,11 @@ func ExtractorSchema(name string) ConfigSchema {
 			{Key: formats.OptUnitySlot, Label: "Slot de idioma (.tjson)", Type: "text", Default: "es",
 				Help: "Slot nativo usado pelo jogo: es, ru, ja ou zh-CN (padrão: es para PT/ES)."},
 		}}
+	case "unityloc":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptUnityLocale, Label: "Idioma do bundle (.bundle)", Type: "text", Default: "",
+				Help: "Bundle StringTable a traduzir/sobrescrever (ex: english, ja, zh-CN). Vazio = automático."},
+		}}
 	}
 	return ConfigSchema{}
 }

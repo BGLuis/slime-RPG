@@ -22,12 +22,14 @@ type SerializedType struct {
 
 // ObjectEntry representa um objeto serializado dentro de um SerializedFile.
 type ObjectEntry struct {
-	PathID    int64
-	ByteStart int64
-	ByteSize  uint32
-	TypeID    int32
-	ClassID   int32
-	File      *SerializedFile
+	PathID              int64
+	ByteStart           int64
+	ByteSize            uint32
+	TypeID              int32
+	ClassID             int32
+	File                *SerializedFile
+	MetaByteStartOffset int
+	MetaByteSizeOffset  int
 }
 
 // RawBytes devolve os bytes brutos do objeto no SerializedFile.
@@ -46,6 +48,7 @@ type SerializedFile struct {
 	UnityVersion   string
 	LittleEndian   bool
 	EnableTypeTree bool
+	DataOffset     int64
 	Types          []SerializedType
 	Objects        []*ObjectEntry
 	ObjectByPathID map[int64]*ObjectEntry
@@ -138,6 +141,7 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 	}
 	_ = metaSize
 	_ = fileSize
+	sf.DataOffset = dataOffset
 	sf.LittleEndian = !bigEndian
 	r.setLittleEndian(sf.LittleEndian)
 
@@ -203,6 +207,7 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 			return nil, err
 		}
 
+		metaByteStartOff := r.pos
 		var byteStart int64
 		if version >= 22 {
 			byteStart, err = r.readInt64()
@@ -216,6 +221,7 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 		}
 		byteStart += dataOffset
 
+		metaByteSizeOff := r.pos
 		byteSize, err := r.readUint32()
 		if err != nil {
 			return nil, err
@@ -253,12 +259,14 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 		}
 
 		entry := &ObjectEntry{
-			PathID:    pathID,
-			ByteStart: byteStart,
-			ByteSize:  byteSize,
-			TypeID:    typeID,
-			ClassID:   classID,
-			File:      sf,
+			PathID:              pathID,
+			ByteStart:           byteStart,
+			ByteSize:            byteSize,
+			TypeID:              typeID,
+			ClassID:             classID,
+			File:                sf,
+			MetaByteStartOffset: metaByteStartOff,
+			MetaByteSizeOffset:  metaByteSizeOff,
 		}
 		sf.Objects = append(sf.Objects, entry)
 		sf.ObjectByPathID[pathID] = entry

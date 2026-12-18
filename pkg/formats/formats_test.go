@@ -278,6 +278,56 @@ func TestUnityANToolkitPlanAndSlotOption(t *testing.T) {
 	}
 }
 
+func TestUnityLocalizationPlanAndLocaleOption(t *testing.T) {
+	if err := ValidateOptions(map[string]string{OptUnityLocale: "ja"}); err != nil {
+		t.Fatalf("unity.locale=ja deveria ser válido: %v", err)
+	}
+
+	root := filepath.Join(t.TempDir(), "OfficeGame")
+	managed := filepath.Join(root, "OfficeGame_Data", "Managed")
+	aa := filepath.Join(root, "OfficeGame_Data", "StreamingAssets", "aa", "StandaloneWindows64")
+	touch(t, filepath.Join(managed, "Unity.Localization.dll"))
+	touch(t, filepath.Join(aa, "localization-string-tables-english_assets_all.bundle"))
+	touch(t, filepath.Join(aa, "localization-string-tables-日本語_assets_all.bundle"))
+
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if det.Engine != detector.EngineUnityLocalization {
+		t.Fatalf("Engine = %q, want %q", det.Engine, detector.EngineUnityLocalization)
+	}
+
+	plan, err := ForJob(det, nil, "en", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	wantEn := "OfficeGame_Data/StreamingAssets/aa/StandaloneWindows64/localization-string-tables-english_assets_all.bundle"
+	if len(plan.Files) != 1 || plan.Files[0].Rel != wantEn {
+		t.Fatalf("plan.Files = %+v, want %q", plan.Files, wantEn)
+	}
+
+	planJa, err := ForJob(det, map[string]string{OptUnityLocale: "ja"}, "en", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer planJa.Close()
+	wantJa := "OfficeGame_Data/StreamingAssets/aa/StandaloneWindows64/localization-string-tables-日本語_assets_all.bundle"
+	if len(planJa.Files) != 1 || planJa.Files[0].Rel != wantJa {
+		t.Fatalf("planJa.Files = %+v, want %q", planJa.Files, wantJa)
+	}
+
+	if _, err := ForJob(det, map[string]string{OptUnityLocale: "klingon"}, "en", "pt"); err == nil {
+		t.Fatal("esperava erro para unity.locale inexistente")
+	}
+
+	forced, err := ForceExtractor(&detector.DetectionResult{GamePath: root, DataDir: root, Engine: detector.EngineUnknown}, "unityloc")
+	if err != nil || forced.Engine != detector.EngineUnityLocalization {
+		t.Fatalf("ForceExtractor(unityloc) = %+v, %v", forced, err)
+	}
+}
+
 // O motor do WOLF RPG deixa de ler os arquivos que têm mais de um link (recusa
 // os contêineres, inclusive os de mídia, e trava no save de sistema): o backup
 // de um jogo dele não pode ter hardlink.

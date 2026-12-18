@@ -140,13 +140,14 @@ const (
 	OptWolfTargetFont  = "wolf.target_font"    // nome da fonte; vazio mantém a do jogo
 	OptWolfRepackMode  = "wolf.repack_mode"    // booleano; true gera Data/Data.wolf
 	OptUnitySlot       = "unity.slot"          // slot .tjson: es, ru, ja, zh-CN (padrão es)
+	OptUnityLocale     = "unity.locale"        // locale do bundle Unity.Localization (padrão: auto/english)
 )
 
 // KnownOptions lista as chaves aceitas em ExtractorOptions.
 var KnownOptions = []string{
 	OptCSVColumns, OptCSVDelimiter, OptJSONKeys,
 	OptWolfPreserveTit, OptWolfTargetFont, OptWolfRepackMode,
-	OptUnitySlot,
+	OptUnitySlot, OptUnityLocale,
 }
 
 // ValidateOptions rejeita chaves desconhecidas e valores inválidos.
@@ -245,6 +246,8 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 		return detector.EngineWolfRPG, true
 	case "antoolkit":
 		return detector.EngineUnityANToolkit, true
+	case "unityloc":
+		return detector.EngineUnityLocalization, true
 	case "godot":
 		return detector.EngineGodot, true
 	case "csv":
@@ -260,7 +263,7 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 func ForceExtractor(det *detector.DetectionResult, name string) (*detector.DetectionResult, error) {
 	engine, ok := EngineFor(name, det.Engine)
 	if !ok {
-		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, godot, csv or json)", name)
+		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv or json)", name)
 	}
 	forced := *det
 	if engine != det.Engine {
@@ -322,6 +325,12 @@ func ForJob(det *detector.DetectionResult, opts map[string]string, srcLang, tgtL
 	plan := &Plan{Root: det.GamePath, Format: format}
 	if det.Engine == detector.EngineUnityANToolkit {
 		if err := plan.addANToolkit(det, format, opts[OptUnitySlot]); err != nil {
+			return nil, err
+		}
+		return plan, nil
+	}
+	if det.Engine == detector.EngineUnityLocalization {
+		if err := plan.addUnityLocalization(det, format, srcLang, opts[OptUnityLocale]); err != nil {
 			return nil, err
 		}
 		return plan, nil
@@ -406,6 +415,30 @@ func (p *Plan) addANToolkit(det *detector.DetectionResult, format Format, slotOv
 	return nil
 }
 
+func (p *Plan) addUnityLocalization(det *detector.DetectionResult, format Format, srcLang, localeOpt string) error {
+	var bundles []string
+	if _, found, ok := unity.IsLocalizationGame(det.DataDir); ok {
+		bundles = found
+	} else if _, found, ok := unity.IsLocalizationGame(p.Root); ok {
+		bundles = found
+	} else {
+		return fmt.Errorf("%w: Unity.Localization StringTable bundles not found", ErrUnsupported)
+	}
+	bundlePath, err := unity.SelectLocalizationBundle(bundles, srcLang, localeOpt)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(p.Root, bundlePath)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("localization bundle %q outside job root %q", bundlePath, p.Root)
+	}
+	p.Files = append(p.Files, File{
+		Rel:    filepath.ToSlash(rel),
+		Format: format,
+	})
+	return nil
+}
+
 func (p *Plan) addHakubox(info *hakubox.Info, srcLang, tgtLang string) {
 	hkPlan := info.NewPlan(srcLang, tgtLang)
 	hkFmt := hakuboxFormat{
@@ -461,6 +494,8 @@ func ForEngine(engine detector.GameEngine, opts map[string]string) Format {
 		return wolf{x: x}
 	case detector.EngineUnityANToolkit:
 		return antoolkitFormat{x: unity.NewExtractor()}
+	case detector.EngineUnityLocalization:
+		return unityLocFormat{x: unity.NewLocalizationExtractor()}
 	case detector.EngineGodot:
 		return godotFormat{x: godot.NewExtractor(splitList(opts[OptJSONKeys]))}
 	case detector.EngineCSV:
@@ -652,6 +687,21 @@ func (antoolkitFormat) Masker() *masking.Masker {
 	return masking.NewMaskerWith(unity.MaskMatchers()...)
 }
 
+type unityLocFormat struct{ x *unity.LocalizationExtractor }
+
+func (unityLocFormat) Name() string              { return "unityloc" }
+func (unityLocFormat) Extensions() []string      { return []string{"bundle"} }
+func (f unityLocFormat) Handles(rel string) bool { return f.x.CanHandle(rel) }
+func (f unityLocFormat) Extract(rel string, data []byte, src, _ string) ([]*model.Segment, error) {
+	return f.x.Extract(rel, data, src)
+}
+func (f unityLocFormat) Inject(rel string, data []byte, segs []*model.Segment, _, tgt string) ([]byte, error) {
+	return f.x.Inject(rel, data, segs, tgt)
+}
+func (unityLocFormat) Masker() *masking.Masker {
+	return masking.NewMaskerWith(unity.LocalizationMaskMatchers()...)
+}
+
 type godotFormat struct{ x *godot.Extractor }
 
 func (godotFormat) Name() string              { return "godot" }
@@ -675,6 +725,8 @@ func ExtensionsFor(name string) (string, []string) {
 		return "wolfrpg", []string{"mps", "dat", "project", "txt"}
 	case "antoolkit", "unity", "unityantoolkit":
 		return "antoolkit", []string{"tjson"}
+	case "unityloc", "unitylocalization":
+		return "unityloc", []string{"bundle"}
 	case "godot":
 		return "godot", []string{"json"}
 	case "csv":
