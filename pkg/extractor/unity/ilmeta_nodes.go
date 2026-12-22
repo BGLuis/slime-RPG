@@ -41,6 +41,13 @@ func (p *MetadataPool) buildFieldNode(am *assemblyMeta, name string, sigOffset u
 }
 
 func (p *MetadataPool) nodeFromTypeSig(am *assemblyMeta, name string, r *sigReader, genArgs []*TypeNode, depth map[string]int) *TypeNode {
+	if r.nesting >= maxTypeNesting {
+		r.pos = len(r.data) // os tipos de fora leriam o resto no lugar errado
+		return nil
+	}
+	r.nesting++
+	defer func() { r.nesting-- }()
+
 	// Pula custom modifiers (CMOD_OPT / CMOD_REQD)
 	for {
 		b, ok := r.peek()
@@ -100,7 +107,10 @@ func (p *MetadataPool) nodeFromTypeSig(am *assemblyMeta, name string, r *sigRead
 		isValueType, _ := r.readByte() // ELEMENT_TYPE_CLASS or ELEMENT_TYPE_VALUETYPE
 		_ = isValueType
 		tok, _ := r.readCompressedUint()
-		argCount, _ := r.readCompressedUint()
+		argCount, ok := r.readArgCount()
+		if !ok {
+			return nil
+		}
 		genTD := p.resolveTypeDefOrRefToken(am, tok)
 		if genTD != nil && genTD.fullName == "System.Collections.Generic.List`1" && argCount == 1 {
 			elemNode := p.nodeFromTypeSig(am, "data", r, genArgs, depth)
@@ -201,7 +211,7 @@ func (p *MetadataPool) structOrClassNode(td *typeDefInfo, name string, genArgs [
 	defer func() { depth[td.fullName]-- }()
 
 	node := &TypeNode{Type: td.name, Name: name}
-	chain := p.inheritanceChain(td, genArgs...)
+	chain := p.inheritanceChain(td, depth, genArgs...)
 	for _, entry := range chain {
 		if isUnityBaseObject(entry.td.fullName) || entry.td.fullName == "System.Object" || entry.td.fullName == "System.ValueType" {
 			continue

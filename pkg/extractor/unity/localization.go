@@ -445,6 +445,10 @@ func (e *LocalizationExtractor) Extract(rel string, data []byte, _ string) ([]*m
 	}
 
 	var segs []*model.Segment
+	// Um bundle sem nenhuma tabela legível, mas com um arquivo interno que falhou,
+	// está danificado: sem o erro ele passaria por um bundle sem textos.
+	var damaged error
+	tables := 0
 	for _, ent := range arch.Entries {
 		ext := strings.ToLower(filepath.Ext(ent.Path))
 		if ext == ".ress" || ext == ".resource" {
@@ -452,6 +456,7 @@ func (e *LocalizationExtractor) Extract(rel string, data []byte, _ string) ([]*m
 		}
 		sf, err := ParseSerializedFile(ent.Path, ent.Data)
 		if err != nil {
+			damaged = fmt.Errorf("parse %s: %w", ent.Path, err)
 			continue
 		}
 		for _, obj := range sf.Objects {
@@ -469,6 +474,7 @@ func (e *LocalizationExtractor) Extract(rel string, data []byte, _ string) ([]*m
 			if err != nil {
 				return nil, fmt.Errorf("parse StringTable %d: %w", obj.PathID, err)
 			}
+			tables++
 			kind := inferStringTableKind(st.name)
 			for _, item := range st.entries {
 				if strings.TrimSpace(item.localized) == "" {
@@ -488,6 +494,9 @@ func (e *LocalizationExtractor) Extract(rel string, data []byte, _ string) ([]*m
 				segs = append(segs, seg)
 			}
 		}
+	}
+	if tables == 0 && damaged != nil {
+		return nil, damaged
 	}
 	return segs, nil
 }
@@ -509,6 +518,8 @@ func (e *LocalizationExtractor) Inject(_ string, data []byte, segs []*model.Segm
 		return nil, err
 	}
 
+	var damaged error
+	tables := 0
 	anyChanged := false
 	for idx, ent := range arch.Entries {
 		ext := strings.ToLower(filepath.Ext(ent.Path))
@@ -517,6 +528,7 @@ func (e *LocalizationExtractor) Inject(_ string, data []byte, segs []*model.Segm
 		}
 		sf, err := ParseSerializedFile(ent.Path, ent.Data)
 		if err != nil {
+			damaged = fmt.Errorf("parse %s: %w", ent.Path, err)
 			continue
 		}
 		replacements := make(map[int64][]byte)
@@ -535,6 +547,7 @@ func (e *LocalizationExtractor) Inject(_ string, data []byte, segs []*model.Segm
 			if err != nil {
 				return nil, fmt.Errorf("parse StringTable %d: %w", obj.PathID, err)
 			}
+			tables++
 			modified := false
 			for i := range st.entries {
 				segID := fmt.Sprintf("%s#%d", st.name, st.entries[i].id)
@@ -557,6 +570,9 @@ func (e *LocalizationExtractor) Inject(_ string, data []byte, segs []*model.Segm
 		}
 	}
 
+	if tables == 0 && damaged != nil {
+		return nil, damaged
+	}
 	if !anyChanged {
 		return data, nil
 	}

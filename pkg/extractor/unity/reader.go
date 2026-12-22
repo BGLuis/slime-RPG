@@ -5,6 +5,7 @@ package unity
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 )
@@ -97,6 +98,20 @@ func (r *binReader) readInt32() (int32, error) {
 		return 0, err
 	}
 	return int32(r.bo.Uint32(b)), nil
+}
+
+// readCount lê uma contagem de elementos que ocupam ao menos minSize bytes cada.
+// O valor de um arquivo corrompido pode ser negativo ou pedir gigabytes, e em Go
+// a falta de memória encerra o processo em vez de virar erro.
+func (r *binReader) readCount(minSize int) (int, error) {
+	n, err := r.readInt32()
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 || int(n) > r.remaining()/minSize {
+		return 0, fmt.Errorf("invalid count %d with %d bytes left: %w", n, r.remaining(), errOutOfBounds)
+	}
+	return int(n), nil
 }
 
 func (r *binReader) readUint32() (uint32, error) {

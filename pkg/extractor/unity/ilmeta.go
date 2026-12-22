@@ -170,7 +170,7 @@ func (p *MetadataPool) GetMonoBehaviourNode(asmName, fullName string) (*TypeNode
 		},
 	}
 
-	chain := p.inheritanceChain(td)
+	chain := p.inheritanceChain(td, map[string]int{})
 	for _, entry := range chain {
 		if isUnityBaseObject(entry.td.fullName) {
 			continue
@@ -188,7 +188,7 @@ type chainEntry struct {
 	genArgs []*TypeNode
 }
 
-func (p *MetadataPool) inheritanceChain(td *typeDefInfo, initialArgs ...*TypeNode) []chainEntry {
+func (p *MetadataPool) inheritanceChain(td *typeDefInfo, depth map[string]int, initialArgs ...*TypeNode) []chainEntry {
 	var rev []chainEntry
 	seen := map[*typeDefInfo]bool{}
 	curTD := td
@@ -196,7 +196,7 @@ func (p *MetadataPool) inheritanceChain(td *typeDefInfo, initialArgs ...*TypeNod
 	for curTD != nil && !seen[curTD] {
 		seen[curTD] = true
 		rev = append(rev, chainEntry{td: curTD, genArgs: curArgs})
-		curTD, curArgs = p.resolveBaseType(curTD, curArgs)
+		curTD, curArgs = p.resolveBaseType(curTD, curArgs, depth)
 	}
 	out := make([]chainEntry, len(rev))
 	for i := range rev {
@@ -205,7 +205,7 @@ func (p *MetadataPool) inheritanceChain(td *typeDefInfo, initialArgs ...*TypeNod
 	return out
 }
 
-func (p *MetadataPool) resolveBaseType(td *typeDefInfo, curArgs []*TypeNode) (*typeDefInfo, []*TypeNode) {
+func (p *MetadataPool) resolveBaseType(td *typeDefInfo, curArgs []*TypeNode, depth map[string]int) (*typeDefInfo, []*TypeNode) {
 	if td.extendsIdx == 0 {
 		return nil, nil
 	}
@@ -226,13 +226,13 @@ func (p *MetadataPool) resolveBaseType(td *typeDefInfo, curArgs []*TypeNode) (*t
 	case 2: // TypeSpec (ex. UnityEvent<T>, GenericRestraint<string>, AssetReferenceT<T>)
 		idx := int(td.extendsIdx) - 1
 		if idx >= 0 && idx < len(td.asm.typeSpecs) {
-			return p.resolveTypeSpec(td.asm, td.asm.typeSpecs[idx], curArgs)
+			return p.resolveTypeSpec(td.asm, td.asm.typeSpecs[idx], curArgs, depth)
 		}
 	}
 	return nil, nil
 }
 
-func (p *MetadataPool) resolveTypeSpec(am *assemblyMeta, sigOffset uint32, curArgs []*TypeNode) (*typeDefInfo, []*TypeNode) {
+func (p *MetadataPool) resolveTypeSpec(am *assemblyMeta, sigOffset uint32, curArgs []*TypeNode, depth map[string]int) (*typeDefInfo, []*TypeNode) {
 	blob := am.readBlob(sigOffset)
 	if len(blob) == 0 {
 		return nil, nil
@@ -248,10 +248,13 @@ func (p *MetadataPool) resolveTypeSpec(am *assemblyMeta, sigOffset uint32, curAr
 		if !ok {
 			return nil, nil
 		}
-		argCount, _ := r.readCompressedUint()
+		argCount, ok := r.readArgCount()
+		if !ok {
+			return nil, nil
+		}
 		args := make([]*TypeNode, argCount)
 		for i := uint32(0); i < argCount; i++ {
-			args[i] = p.nodeFromTypeSig(am, "data", r, curArgs, map[string]int{})
+			args[i] = p.nodeFromTypeSig(am, "data", r, curArgs, depth)
 		}
 		return p.resolveTypeDefOrRefToken(am, tok), args
 	}
@@ -501,41 +504,50 @@ func (am *assemblyMeta) readBlob(off uint32) []byte {
 	return am.blobHeap[start : start+length]
 }
 
+// maxTypeNesting limita a subida pelos tipos externos, porque numa DLL corrompida
+// um tipo pode estar aninhado nele mesmo, e o aninhamento de tipos numa assinatura.
+const maxTypeNesting = 64
+
+// outermostTypeRef sobe de um TypeRef aninhado até o tipo mais externo e devolve
+// também o caminho dos aninhados, "/Externo/Interno".
+func (am *assemblyMeta) outermostTypeRef(tr typeRefRow) (typeRefRow, string) {
+	path := ""
+	for range maxTypeNesting {
+		idx := int(tr.scopeIdx) - 1
+		if tr.scopeTag != 3 || idx < 0 || idx >= len(am.typeRefs) {
+			break
+		}
+		path = "/" + tr.name + path
+		tr = am.typeRefs[idx]
+	}
+	return tr, path
+}
+
 func (am *assemblyMeta) resolveTypeRefAssembly(tr typeRefRow) string {
-	switch tr.scopeTag {
-	case 3: // TypeRef (nested)
-		idx := int(tr.scopeIdx) - 1
-		if idx >= 0 && idx < len(am.typeRefs) {
-			return am.resolveTypeRefAssembly(am.typeRefs[idx])
-		}
-	case 2: // AssemblyRef
-		idx := int(tr.scopeIdx) - 1
-		if idx >= 0 && idx < len(am.assemblyRefs) {
-			return am.assemblyRefs[idx]
-		}
+	tr, _ = am.outermostTypeRef(tr)
+	idx := int(tr.scopeIdx) - 1
+	if tr.scopeTag == 2 && idx >= 0 && idx < len(am.assemblyRefs) { // AssemblyRef
+		return am.assemblyRefs[idx]
 	}
 	return ""
 }
 
 func (am *assemblyMeta) resolveTypeRefFullName(tr typeRefRow) string {
-	if tr.scopeTag == 3 { // TypeRef (nested)
-		idx := int(tr.scopeIdx) - 1
-		if idx >= 0 && idx < len(am.typeRefs) {
-			return am.resolveTypeRefFullName(am.typeRefs[idx]) + "/" + tr.name
-		}
-	}
-	return fullClassName(tr.ns, tr.name)
+	tr, path := am.outermostTypeRef(tr)
+	return fullClassName(tr.ns, tr.name) + path
 }
 
 func (am *assemblyMeta) resolveTypeDefFullName(td *typeDefInfo) string {
-	if !td.isNested || td.enclosingRow == 0 {
-		return fullClassName(td.ns, td.name)
+	path := ""
+	for range maxTypeNesting {
+		idx := int(td.enclosingRow) - 1
+		if !td.isNested || idx < 0 || idx >= len(am.typeDefs) {
+			break
+		}
+		path = "/" + td.name + path
+		td = am.typeDefs[idx]
 	}
-	idx := int(td.enclosingRow) - 1
-	if idx >= 0 && idx < len(am.typeDefs) {
-		return am.resolveTypeDefFullName(am.typeDefs[idx]) + "/" + td.name
-	}
-	return fullClassName(td.ns, td.name)
+	return fullClassName(td.ns, td.name) + path
 }
 
 func (am *assemblyMeta) baseTypeFullName(td *typeDefInfo) string {

@@ -15,6 +15,12 @@ const (
 	compLZ4HC = 3
 )
 
+const (
+	// Tamanho em bytes de um bloco e do menor arquivo interno no índice do bundle.
+	bundleBlockSize   = 10
+	minBundleNodeSize = 21
+)
+
 // BundleEntry representa um arquivo interno extraído de um bundle UnityFS.
 type BundleEntry struct {
 	Path string
@@ -152,7 +158,7 @@ func readUnityFSInternal(data []byte, skipResources bool) (*UnityFSArchive, erro
 	}
 	copy(arch.UncompressedDataHash[:], hashBytes)
 
-	blockCount, err := ir.readInt32()
+	blockCount, err := ir.readCount(bundleBlockSize)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +179,7 @@ func readUnityFSInternal(data []byte, skipResources bool) (*UnityFSArchive, erro
 		blocks[i] = blockInfo{uncompressedSize: u, compressedSize: c, flags: fl}
 	}
 
-	nodeCount, err := ir.readInt32()
+	nodeCount, err := ir.readCount(minBundleNodeSize)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +237,17 @@ func readUnityFSInternal(data []byte, skipResources bool) (*UnityFSArchive, erro
 	}
 
 	needBlock := make([]bool, len(blocks))
+	var totalSize int64
 	for _, n := range wantNodes {
+		if n.offset < 0 || n.size < 0 || n.offset > uncompCursor-n.size {
+			return nil, fmt.Errorf("entry %q outside the bundle data: %w", n.path, errOutOfBounds)
+		}
+		// Os arquivos internos não se sobrepõem, e cada um é copiado: sem este
+		// limite, muitas entradas para os mesmos dados esgotariam a memória.
+		totalSize += n.size
+		if totalSize > uncompCursor {
+			return nil, fmt.Errorf("entry %q overlaps the others: %w", n.path, errOutOfBounds)
+		}
 		nEnd := n.offset + n.size
 		for i, b := range blocks {
 			bStart := blockUncompStart[i]
@@ -254,6 +270,9 @@ func readUnityFSInternal(data []byte, skipResources bool) (*UnityFSArchive, erro
 		out, err := decompressBundleBlock(data[blockCompStart[i]:cEnd], int(b.uncompressedSize), int(b.flags&0x3F))
 		if err != nil {
 			return nil, fmt.Errorf("decompress block %d: %w", i, err)
+		}
+		if len(out) != int(b.uncompressedSize) {
+			return nil, fmt.Errorf("block %d has %d bytes, expected %d: %w", i, len(out), b.uncompressedSize, errOutOfBounds)
 		}
 		decompCache[i] = out
 	}
