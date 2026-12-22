@@ -70,6 +70,15 @@ func TestResolveDispatch(t *testing.T) {
 			wantInput:  ".",
 		},
 		{
+			name:       "slime --native com pasta abre GUI mesmo sem --gui",
+			argv0:      "slime",
+			cmd:        "",
+			args:       []string{"--native", "/jogos/MeuRPG"},
+			isTerminal: true,
+			wantMode:   modeGUI,
+			wantInput:  "/jogos/MeuRPG",
+		},
+		{
 			name:       "atalho slime-gui abre GUI direto",
 			argv0:      "/usr/bin/slime-gui",
 			cmd:        "",

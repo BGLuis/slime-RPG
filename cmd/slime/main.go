@@ -32,6 +32,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/provider/proxy"
 	"github.com/BGLuis/slime-rpg/pkg/settings"
 	"github.com/BGLuis/slime-rpg/pkg/ui/desktop"
+	"github.com/BGLuis/slime-rpg/pkg/ui/native"
 	"github.com/BGLuis/slime-rpg/pkg/ui/tui"
 	"github.com/BGLuis/slime-rpg/pkg/validator"
 	tea "github.com/charmbracelet/bubbletea"
@@ -101,7 +102,11 @@ func main() {
 
 	switch mode {
 	case modeGUI:
-		if err := desktop.Run(o.input); err != nil {
+		run := desktop.Run
+		if o.native {
+			run = native.Run
+		}
+		if err := run(o.input); err != nil {
 			fmt.Fprint(os.Stderr, i18n.T("err_gui_start", err))
 			os.Exit(1)
 		}
@@ -163,7 +168,7 @@ func resolveDispatch(argv0, cmd string, args []string, isTerminal bool, errorHan
 		return modeCLI, o, err
 	}
 
-	if cmd == "gui" || isGUIExecutable(argv0) {
+	if cmd == "gui" || o.native || isGUIExecutable(argv0) {
 		o.gui = true
 	}
 	if cmd == "tui" {
@@ -194,7 +199,7 @@ type translateOptions struct {
 	synopsis, model                           string
 	noBackup, memoryOnly, switchEngine        bool
 	incremental, noProxy, dryRun, jsonOutput  bool
-	tui, gui, review, check, tour             bool
+	tui, gui, native, review, check, tour     bool
 	extractor                                 string
 	extOpts                                   optionList
 }
@@ -248,6 +253,7 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	boolean(&o.tour, false, "Durante --check, exercita carregamento de mapas e cenas comuns", "tour")
 	boolean(&o.tui, false, "Forçar Terminal UI", "tui")
 	boolean(&o.gui, false, "Forçar Desktop UI", "gui")
+	boolean(&o.native, false, "Desktop UI nativa, sem webview (experimental)", "native")
 }
 
 func newProvider(o translateOptions) (provider.Provider, error) {
