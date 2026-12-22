@@ -24,6 +24,9 @@ const (
 	databasePacked = 0xC4
 	// typeHasLabel em Unknown1 indica um tipo que traz um texto antes das colunas.
 	typeHasLabel = 0x0001D4C0
+
+	// minTypeSize é o tamanho em bytes de um tipo sem colunas nem dados.
+	minTypeSize = 16
 )
 
 // WolfDatabase é um banco de dados do WOLF RPG (DataBase.dat, CDataBase.dat,
@@ -134,6 +137,9 @@ func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
 		}
 	}
 	if len(db.Types) == 0 {
+		if int64(numTypes) > int64(c.r.Len()/minTypeSize) {
+			return nil, ErrUnexpectedEOF
+		}
 		for i := range numTypes {
 			db.Types = append(db.Types, &WolfDatabaseType{Name: fmt.Sprintf("Type_%d", i)})
 		}
@@ -171,14 +177,6 @@ func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
 		if err != nil {
 			return nil, err
 		}
-		if int64(dataSize) > c.r.Size() {
-			return nil, ErrUnexpectedEOF
-		}
-		for i := len(t.Data); i < int(dataSize); i++ {
-			t.Data = append(t.Data, &WolfDatabaseData{Name: fmt.Sprintf("Data_%d", i)})
-		}
-		t.Data = t.Data[:dataSize]
-
 		ints, strs := 0, 0
 		for _, f := range t.Fields {
 			switch {
@@ -188,6 +186,19 @@ func LoadWolfDatabase(dat, project []byte) (*WolfDatabase, error) {
 				strs++
 			}
 		}
+		// Sem colunas os registros não ocupam bytes, então resta o tamanho do arquivo.
+		maxData := c.r.Size()
+		if cols := ints + strs; cols > 0 {
+			maxData = int64(c.r.Len() / (4 * cols))
+		}
+		if int64(dataSize) > maxData {
+			return nil, ErrUnexpectedEOF
+		}
+		for i := len(t.Data); i < int(dataSize); i++ {
+			t.Data = append(t.Data, &WolfDatabaseData{Name: fmt.Sprintf("Data_%d", i)})
+		}
+		t.Data = t.Data[:dataSize]
+
 		for _, d := range t.Data {
 			if d.IntValues, err = c.ReadIntArray(ints); err != nil {
 				return nil, err

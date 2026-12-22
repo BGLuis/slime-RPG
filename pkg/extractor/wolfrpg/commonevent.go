@@ -133,7 +133,7 @@ func readCommonEvent(c *WolfFileCoder) (*WolfCommonEvent, error) {
 	if ev.Name, err = c.ReadString(); err != nil {
 		return nil, err
 	}
-	n, err := c.ReadU4()
+	n, err := c.readCount(minCommandSize)
 	if err != nil {
 		return nil, err
 	}

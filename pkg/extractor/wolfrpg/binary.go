@@ -16,6 +16,12 @@ var (
 	mapMagic = []byte("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00WOLFM\x00")
 )
 
+// Tamanho em bytes de um passo de rota e de um comando sem nenhum argumento.
+const (
+	minRouteCommandSize = 4
+	minCommandSize      = 8
+)
+
 // WolfRouteCommand representa um passo de rota de movimento de evento.
 type WolfRouteCommand struct {
 	ID   byte
@@ -129,7 +135,7 @@ func readWolfCommand(coder *WolfFileCoder) (*WolfCommand, error) {
 		if err != nil {
 			return nil, err
 		}
-		routeLen, err := coder.ReadU4()
+		routeLen, err := coder.readCount(minRouteCommandSize)
 		if err != nil {
 			return nil, err
 		}
@@ -260,7 +266,7 @@ func readWolfMapPage(coder *WolfFileCoder, pageID int) (*WolfMapPage, error) {
 		return nil, err
 	}
 
-	routeCount, err := coder.ReadU4()
+	routeCount, err := coder.readCount(minRouteCommandSize)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +279,7 @@ func readWolfMapPage(coder *WolfFileCoder, pageID int) (*WolfMapPage, error) {
 		p.Route[i] = rc
 	}
 
-	cmdCount, err := coder.ReadU4()
+	cmdCount, err := coder.readCount(minCommandSize)
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +481,7 @@ func LoadWolfMap(data []byte) (*WolfMap, error) {
 		if attr >= 0x65 && len(raw) >= 33 {
 			decSize := binary.LittleEndian.Uint32(raw[25:29])
 			encSize := binary.LittleEndian.Uint32(raw[29:33])
-			if int(33+encSize) <= len(raw) {
+			if int64(encSize) <= int64(len(raw)-33) {
 				decomp, err := DecompressLZ4(raw[33:33+encSize], int(decSize))
 				if err == nil {
 					raw = append(append([]byte{}, raw[:25]...), decomp...)
