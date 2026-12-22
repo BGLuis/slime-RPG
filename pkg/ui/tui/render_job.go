@@ -7,6 +7,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/BGLuis/slime-rpg/pkg/ui/theme"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -109,7 +110,7 @@ func (m *Model) renderResult() string {
 	}
 	lines := []string{theme.StyleHeader.Render(title)}
 	if m.runErr != nil {
-		lines = append(lines, theme.StyleTagError.Render(theme.SymCross+" "+truncate(runErrorText(m.runErr), w-4)))
+		lines = append(lines, theme.StyleTagError.Render(theme.SymCross+" "+truncate(session.RunErrorText(m.runErr), w-4)))
 	} else {
 		lines = append(lines, i18n.T("tui_result_done", snap.GameName, snap.Duration.Round(10_000_000)))
 	}
