@@ -1,4 +1,4 @@
-// Package session reúne o que as interfaces interativas compartilham para rodar
+// Package session reúne o que as interfaces compartilham para rodar
 // um job: criação do provedor, abertura da Memória de Tradução e texto dos erros.
 package session
 
@@ -23,10 +23,10 @@ import (
 // ProviderFactory cria o provedor escolhido na tela Configurar.
 type ProviderFactory func(p ProviderParams) (provider.Provider, error)
 
-// ProviderParams reúne o que a tela Configurar coletou para criar o provedor.
+// ProviderParams reúne as opções do usuário para criar o provedor.
 type ProviderParams struct {
-	ID, APIKey, Model, Host string
-	Proxies                 bool
+	ID, APIKey, Model, Host, Synopsis string
+	Proxies                           bool
 }
 
 // MemoryOpener abre a Memória de Tradução usada pelo job.
@@ -34,7 +34,7 @@ type MemoryOpener func() (*memory.TranslationMemory, error)
 
 // NewProvider cria o provedor; campos vazios caem para as variáveis de ambiente.
 func NewProvider(p ProviderParams) (provider.Provider, error) {
-	switch p.ID {
+	switch memory.NormalizeEngine(p.ID) {
 	case "deepl":
 		key := cmp.Or(p.APIKey, os.Getenv("DEEPL_API_KEY"))
 		if key == "" {
@@ -42,18 +42,15 @@ func NewProvider(p ProviderParams) (provider.Provider, error) {
 		}
 		return deepl.NewDeepLTranslator(key), nil
 	case "ollama":
-		model := cmp.Or(p.Model, os.Getenv("OLLAMA_MODEL"))
-		if model == "" {
-			return nil, errors.New(i18n.T("tui_err_ollama_model"))
-		}
+		model := cmp.Or(p.Model, os.Getenv("OLLAMA_MODEL"), ollama.DefaultModel)
 		endpoint := cmp.Or(p.Host, os.Getenv("OLLAMA_HOST"), ollama.DefaultEndpoint)
-		return ollama.NewOllamaTranslator(endpoint, model, ""), nil
+		return ollama.NewOllamaTranslator(endpoint, model, p.Synopsis), nil
 	case "google":
 		pm := proxy.NewManager(p.Proxies, nil)
 		pm.UsePublicSources()
 		return google.NewGoogleTranslator(pm), nil
 	}
-	return nil, errors.New(i18n.T("tui_err_unknown_provider", p.ID))
+	return nil, errors.New(i18n.T("err_unknown_translator", p.ID))
 }
 
 // OpenMemory abre a Memória de Tradução padrão do usuário.
