@@ -89,10 +89,11 @@ func TestExtractAndInjectTJSON(t *testing.T) {
 	}
 }
 
+// SLIME_ANTOOLKIT_GAME aponta para a pasta de um Third Crisis real; sem ela o teste é ignorado.
 func TestRealThirdCrisisExtraction(t *testing.T) {
-	const gameDir = "/home/luis/Downloads/tc_nn_0.5.8-pr_linux"
-	if _, err := os.Stat(gameDir); err != nil {
-		t.Skip("real game folder not present")
+	gameDir := os.Getenv("SLIME_ANTOOLKIT_GAME")
+	if gameDir == "" {
+		t.Skip("defina SLIME_ANTOOLKIT_GAME")
 	}
 	dataDir, ok := IsANToolkitGame(gameDir)
 	if !ok {
