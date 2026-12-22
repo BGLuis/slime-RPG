@@ -18,7 +18,7 @@ import (
 
 // Options ajusta o comportamento do motor. Campos zerados usam os padrões do Python.
 type Options struct {
-	MaxRetries int           // tentativas por lote (padrão 5); também é o limiar do circuit breaker
+	MaxRetries int           // tentativas por lote (padrão 5); esgotá-las pode abrir o circuit breaker
 	BaseDelay  time.Duration // atraso inicial do backoff (padrão 500ms)
 	MaxDelay   time.Duration // teto do backoff (padrão 30s)
 
@@ -54,11 +54,11 @@ type Engine struct {
 	opts  Options
 	sleep func(ctx context.Context, d time.Duration) error
 
-	consecutiveFailures atomic.Int32
-	circuitOpen         atomic.Bool
-	rateLimited         atomic.Bool
-	requests            atomic.Int32
-	failed              atomic.Int32
+	successes   atomic.Int32
+	circuitOpen atomic.Bool
+	rateLimited atomic.Bool
+	requests    atomic.Int32
+	failed      atomic.Int32
 }
 
 // New cria um motor para o provedor informado.
@@ -196,7 +196,13 @@ func makeBatches(texts []string, caps provider.Capabilities) [][]string {
 // runBatch tenta o lote até MaxRetries vezes. Erros transitórios recebem backoff
 // exponencial com jitter; resposta com contagem divergente cai para o fallback
 // item a item; esgotadas as tentativas, devolve os textos originais.
+//
+// O circuito abre quando um lote esgota as tentativas sem que nenhum outro tenha
+// sucesso enquanto isso. Somar as falhas de todos os lotes não serve: uma queda
+// curta derruba de uma vez todos os que estão em voo, e o jitter espalha as novas
+// tentativas deles, que pareceriam quedas seguidas.
 func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang string) ([]string, error) {
+	var successesBefore int32
 	for attempt := range e.opts.MaxRetries {
 		if e.unavailable() {
 			break
@@ -207,10 +213,15 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 			}
 		}
 
+		// Conta a partir da segunda tentativa: um lote enviado junto com a primeira
+		// pode dar certo logo antes da queda, o que não prova que o provedor voltou.
+		if attempt <= 1 {
+			successesBefore = e.successes.Load()
+		}
 		e.requests.Add(1)
 		out, err := e.prov.TranslateBatch(ctx, batch, srcLang, tgtLang)
 		if err == nil {
-			e.consecutiveFailures.Store(0)
+			e.successes.Add(1)
 			if len(out) == len(batch) {
 				return out, nil
 			}
@@ -223,7 +234,6 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 		if errors.Is(err, provider.ErrAuthFailed) {
 			return nil, err
 		}
-		e.recordFailure()
 		if errors.Is(err, provider.ErrRateLimited) {
 			if e.opts.OnRateLimited != nil {
 				e.opts.OnRateLimited()
@@ -239,6 +249,8 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 			if err := e.sleep(ctx, backoff); err != nil {
 				return nil, err
 			}
+		} else if e.successes.Load() == successesBefore {
+			e.circuitOpen.Store(true)
 		}
 	}
 
@@ -260,6 +272,7 @@ func (e *Engine) perItem(ctx context.Context, batch []string, srcLang, tgtLang s
 		res, err := e.prov.TranslateBatch(ctx, []string{text}, srcLang, tgtLang)
 		switch {
 		case err == nil && len(res) == 1:
+			e.successes.Add(1)
 			out[i] = res[0]
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
@@ -273,12 +286,6 @@ func (e *Engine) perItem(ctx context.Context, batch []string, srcLang, tgtLang s
 		}
 	}
 	return out, nil
-}
-
-func (e *Engine) recordFailure() {
-	if int(e.consecutiveFailures.Add(1)) >= e.opts.MaxRetries {
-		e.circuitOpen.Store(true)
-	}
 }
 
 func (e *Engine) unavailable() bool {
