@@ -1,0 +1,223 @@
+package detector
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
+)
+
+// engineDetectors é percorrida em ordem e a primeira que reconhece a pasta
+// vence. A ordem importa porque uma pasta pode servir a mais de uma engine:
+// WOLF RPG e RPG Maker VX Ace/XP usam a mesma pasta Data, os dois formatos da
+// Unity usam a mesma pasta *_Data, e jogos de qualquer engine podem ter .csv ou
+// .json soltos na raiz. Por isso CSV e JSON, os sinais mais genéricos, ficam no
+// fim. Trocar a ordem muda a engine detectada nessas pastas.
+//
+// Cada função recebe uma cópia do resultado com o que não depende da engine já
+// preenchido e devolve nil quando não reconhece a pasta.
+var engineDetectors = []func(DetectionResult) *DetectionResult{
+	detectRPGMakerMVMZ,
+	detectWolfRPG,
+	detectRPGMakerVXAceXP,
+	detectUnityANToolkit,
+	detectUnityLocalization,
+	detectGodot,
+	detectCSV,
+	detectJSON,
+}
+
+// detectDirectFile reconhece um arquivo avulso pela extensão e devolve nil
+// quando ela não basta para identificar o formato.
+func detectDirectFile(path, gameName string) *DetectionResult {
+	res := &DetectionResult{
+		GamePath:  path,
+		GameName:  gameName,
+		DataDir:   filepath.Dir(path),
+		FileCount: 1,
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".csv":
+		res.Engine = EngineCSV
+		res.ProbableLang = "en"
+		res.Description = "Planilha de localização CSV"
+	case ".json":
+		res.Engine = EngineJSON
+		res.ProbableLang = "en"
+		res.Description = "Arquivo de textos JSON"
+	case ".mps":
+		res.Engine = EngineWolfRPG
+		res.ProbableLang = "ja"
+		res.Description = "Mapa binário do WOLF RPG"
+	case ".rvdata2":
+		res.Engine = EngineRPGMakerVXAce
+		res.ProbableLang = "ja"
+		res.Description = "Arquivo binário RPG Maker VX Ace"
+	case ".tjson":
+		res.Engine = EngineUnityANToolkit
+		res.ProbableLang = "en"
+		res.Description = "Arquivo de localização Unity (ANToolkit)"
+	case ".bundle":
+		data, err := os.ReadFile(path)
+		if err != nil || !unity.IsLocalizationBundle(data) {
+			return nil
+		}
+		res.Engine = EngineUnityLocalization
+		res.ProbableLang = unity.ProbableLangForBundle(path)
+		res.LangDetectionConfidence = 95
+		res.Description = "Bundle de localização Unity (StringTable)"
+	default:
+		return nil
+	}
+	return res
+}
+
+func detectRPGMakerMVMZ(res DetectionResult) *DetectionResult {
+	candidates := []string{
+		filepath.Join(res.GamePath, "www", "data"),
+		filepath.Join(res.GamePath, "data"),
+		res.GamePath,
+	}
+	for _, dir := range candidates {
+		if hasFile(dir, "System.json") {
+			res.DataDir = dir
+			if hasFile(filepath.Join(res.GamePath, "js"), "rmmz_core.js") || hasFile(res.GamePath, "package.json") {
+				res.Engine = EngineRPGMakerMZ
+			} else {
+				res.Engine = EngineRPGMakerMV
+			}
+			res.FileCount = countFiles(dir, ".json")
+			res.ProbableLang, res.LangDetectionConfidence = sampleLanguage(dir, ".json")
+			res.Description = string(res.Engine) + " · dados em " + filepath.Base(dir)
+			return &res
+		}
+	}
+	return nil
+}
+
+func detectWolfRPG(res DetectionResult) *DetectionResult {
+	candidates := []string{
+		filepath.Join(res.GamePath, "Data", "MapData"),
+		filepath.Join(res.GamePath, "Data", "BasicData"),
+		filepath.Join(res.GamePath, "Data"),
+		res.GamePath,
+	}
+	for _, dir := range candidates {
+		if hasFile(dir, "CommonEvent.dat") || hasFile(dir, "DataBase.dat") || countFiles(dir, ".mps") > 0 || countFiles(dir, ".wolf") > 0 {
+			res.DataDir = dir
+			res.Engine = EngineWolfRPG
+			res.FileCount = countFiles(dir, ".mps") + countFiles(dir, ".dat") + countFiles(dir, ".wolf")
+			res.ProbableLang = "ja"
+			res.LangDetectionConfidence = 95
+			res.Description = "WOLF RPG · dados em " + filepath.Base(dir)
+			return &res
+		}
+	}
+	return nil
+}
+
+// detectRPGMakerVXAceXP cobre as duas engines juntas porque a pasta decide antes
+// da engine: .rxdata em Data vence .rvdata2 na raiz.
+func detectRPGMakerVXAceXP(res DetectionResult) *DetectionResult {
+	candidates := []string{
+		filepath.Join(res.GamePath, "Data"),
+		res.GamePath,
+	}
+	for _, dir := range candidates {
+		if countFiles(dir, ".rvdata2") > 0 {
+			res.DataDir = dir
+			res.Engine = EngineRPGMakerVXAce
+			res.FileCount = countFiles(dir, ".rvdata2")
+			res.ProbableLang = "ja"
+			res.LangDetectionConfidence = 95
+			res.Description = "RPG Maker VX Ace · dados em " + filepath.Base(dir)
+			return &res
+		}
+		if countFiles(dir, ".rxdata") > 0 {
+			res.DataDir = dir
+			res.Engine = EngineRPGMakerXP
+			res.FileCount = countFiles(dir, ".rxdata")
+			res.ProbableLang = "ja"
+			res.LangDetectionConfidence = 95
+			res.Description = "RPG Maker XP · dados em " + filepath.Base(dir)
+			return &res
+		}
+	}
+	return nil
+}
+
+// detectUnityANToolkit reconhece jogos com ANToolkit.Localization.
+func detectUnityANToolkit(res DetectionResult) *DetectionResult {
+	unityDataDir, ok := unity.IsANToolkitGame(res.GamePath)
+	if !ok {
+		return nil
+	}
+	res.DataDir = unityDataDir
+	res.Engine = EngineUnityANToolkit
+	res.FileCount = 1
+	res.ProbableLang = "en"
+	res.LangDetectionConfidence = 95
+	res.Description = "Unity (ANToolkit) · dados em " + filepath.Base(unityDataDir)
+	return &res
+}
+
+// detectUnityLocalization reconhece jogos com StringTable do Unity.Localization.
+func detectUnityLocalization(res DetectionResult) *DetectionResult {
+	unityDataDir, bundles, ok := unity.IsLocalizationGame(res.GamePath)
+	if !ok {
+		return nil
+	}
+	chosen, err := unity.SelectLocalizationBundle(bundles, "", "")
+	if err != nil {
+		chosen = bundles[0]
+	}
+	res.DataDir = unityDataDir
+	res.Engine = EngineUnityLocalization
+	res.FileCount = 1
+	res.ProbableLang = unity.ProbableLangForBundle(chosen)
+	res.LangDetectionConfidence = 95
+	res.Description = "Unity (Localization) · dados em " + filepath.Base(unityDataDir)
+	return &res
+}
+
+// detectGodot reconhece jogos Godot 4 (.pck ao lado do executável).
+func detectGodot(res DetectionResult) *DetectionResult {
+	packs := godot.FindPacks(res.GamePath)
+	if len(packs) == 0 {
+		return nil
+	}
+	res.Engine = EngineGodot
+	res.FileCount = len(packs)
+	res.ProbableLang, res.LangDetectionConfidence = "en", 50
+	if sample := godot.SampleText(res.GamePath, 64<<10); sample != "" {
+		res.ProbableLang, res.LangDetectionConfidence = languageOf(sample)
+	}
+	res.Description = "Godot · " + filepath.Base(packs[0])
+	return &res
+}
+
+func detectCSV(res DetectionResult) *DetectionResult {
+	csvCount := countFiles(res.GamePath, ".csv")
+	if csvCount == 0 {
+		return nil
+	}
+	res.Engine = EngineCSV
+	res.FileCount = csvCount
+	res.ProbableLang = "en"
+	res.Description = "Diretório de planilhas CSV"
+	return &res
+}
+
+func detectJSON(res DetectionResult) *DetectionResult {
+	jsonCount := countFiles(res.GamePath, ".json")
+	if jsonCount == 0 {
+		return nil
+	}
+	res.Engine = EngineJSON
+	res.FileCount = jsonCount
+	res.ProbableLang = "en"
+	res.Description = "Diretório de arquivos JSON"
+	return &res
+}

@@ -7,9 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
-
-	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
-	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 )
 
 var (
@@ -76,71 +73,8 @@ func Detect(targetPath string) (*DetectionResult, error) {
 
 	// 1. Arquivo direto
 	if !info.IsDir() {
-		ext := strings.ToLower(filepath.Ext(cleanPath))
-		switch ext {
-		case ".csv":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineCSV,
-				ProbableLang: "en",
-				FileCount:    1,
-				Description:  "Planilha de localização CSV",
-			}, nil
-		case ".json":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineJSON,
-				ProbableLang: "en",
-				FileCount:    1,
-				Description:  "Arquivo de textos JSON",
-			}, nil
-		case ".mps":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineWolfRPG,
-				ProbableLang: "ja",
-				FileCount:    1,
-				Description:  "Mapa binário do WOLF RPG",
-			}, nil
-		case ".rvdata2":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineRPGMakerVXAce,
-				ProbableLang: "ja",
-				FileCount:    1,
-				Description:  "Arquivo binário RPG Maker VX Ace",
-			}, nil
-		case ".tjson":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineUnityANToolkit,
-				ProbableLang: "en",
-				FileCount:    1,
-				Description:  "Arquivo de localização Unity (ANToolkit)",
-			}, nil
-		case ".bundle":
-			if data, err := os.ReadFile(cleanPath); err == nil && unity.IsLocalizationBundle(data) {
-				return &DetectionResult{
-					GamePath:                cleanPath,
-					GameName:                gameName,
-					DataDir:                 filepath.Dir(cleanPath),
-					Engine:                  EngineUnityLocalization,
-					ProbableLang:            unity.ProbableLangForBundle(cleanPath),
-					LangDetectionConfidence: 95,
-					FileCount:               1,
-					Description:             "Bundle de localização Unity (StringTable)",
-				}, nil
-			}
+		if res := detectDirectFile(cleanPath, gameName); res != nil {
+			return res, nil
 		}
 	}
 
@@ -165,127 +99,10 @@ func Detect(targetPath string) (*DetectionResult, error) {
 		}
 	}
 
-	// Detecta RPG Maker MV / MZ
-	candidatesMVMZ := []string{
-		filepath.Join(cleanPath, "www", "data"),
-		filepath.Join(cleanPath, "data"),
-		cleanPath,
-	}
-	for _, dir := range candidatesMVMZ {
-		if hasFile(dir, "System.json") {
-			res.DataDir = dir
-			if hasFile(filepath.Join(cleanPath, "js"), "rmmz_core.js") || hasFile(cleanPath, "package.json") {
-				res.Engine = EngineRPGMakerMZ
-			} else {
-				res.Engine = EngineRPGMakerMV
-			}
-			res.FileCount = countFiles(dir, ".json")
-			res.ProbableLang, res.LangDetectionConfidence = sampleLanguage(dir, ".json")
-			res.Description = string(res.Engine) + " · dados em " + filepath.Base(dir)
-			return res, nil
+	for _, detect := range engineDetectors {
+		if found := detect(*res); found != nil {
+			return found, nil
 		}
-	}
-
-	// Detecta WOLF RPG
-	candidatesWolf := []string{
-		filepath.Join(cleanPath, "Data", "MapData"),
-		filepath.Join(cleanPath, "Data", "BasicData"),
-		filepath.Join(cleanPath, "Data"),
-		cleanPath,
-	}
-	for _, dir := range candidatesWolf {
-		if hasFile(dir, "CommonEvent.dat") || hasFile(dir, "DataBase.dat") || countFiles(dir, ".mps") > 0 || countFiles(dir, ".wolf") > 0 {
-			res.DataDir = dir
-			res.Engine = EngineWolfRPG
-			res.FileCount = countFiles(dir, ".mps") + countFiles(dir, ".dat") + countFiles(dir, ".wolf")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
-			res.Description = "WOLF RPG · dados em " + filepath.Base(dir)
-			return res, nil
-		}
-	}
-
-	// Detecta RPG Maker VX Ace / XP / VX
-	candidatesRV := []string{
-		filepath.Join(cleanPath, "Data"),
-		cleanPath,
-	}
-	for _, dir := range candidatesRV {
-		if countFiles(dir, ".rvdata2") > 0 {
-			res.DataDir = dir
-			res.Engine = EngineRPGMakerVXAce
-			res.FileCount = countFiles(dir, ".rvdata2")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
-			res.Description = "RPG Maker VX Ace · dados em " + filepath.Base(dir)
-			return res, nil
-		}
-		if countFiles(dir, ".rxdata") > 0 {
-			res.DataDir = dir
-			res.Engine = EngineRPGMakerXP
-			res.FileCount = countFiles(dir, ".rxdata")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
-			res.Description = "RPG Maker XP · dados em " + filepath.Base(dir)
-			return res, nil
-		}
-	}
-
-	// Detecta Unity (ANToolkit.Localization)
-	if unityDataDir, ok := unity.IsANToolkitGame(cleanPath); ok {
-		res.DataDir = unityDataDir
-		res.Engine = EngineUnityANToolkit
-		res.FileCount = 1
-		res.ProbableLang = "en"
-		res.LangDetectionConfidence = 95
-		res.Description = "Unity (ANToolkit) · dados em " + filepath.Base(unityDataDir)
-		return res, nil
-	}
-
-	// Detecta Unity (Unity.Localization StringTable)
-	if unityDataDir, bundles, ok := unity.IsLocalizationGame(cleanPath); ok {
-		chosen, err := unity.SelectLocalizationBundle(bundles, "", "")
-		if err != nil {
-			chosen = bundles[0]
-		}
-		res.DataDir = unityDataDir
-		res.Engine = EngineUnityLocalization
-		res.FileCount = 1
-		res.ProbableLang = unity.ProbableLangForBundle(chosen)
-		res.LangDetectionConfidence = 95
-		res.Description = "Unity (Localization) · dados em " + filepath.Base(unityDataDir)
-		return res, nil
-	}
-
-	// Detecta Godot 4 (.pck ao lado do executável)
-	if packs := godot.FindPacks(cleanPath); len(packs) > 0 {
-		res.Engine = EngineGodot
-		res.FileCount = len(packs)
-		res.ProbableLang, res.LangDetectionConfidence = "en", 50
-		if sample := godot.SampleText(cleanPath, 64<<10); sample != "" {
-			res.ProbableLang, res.LangDetectionConfidence = languageOf(sample)
-		}
-		res.Description = "Godot · " + filepath.Base(packs[0])
-		return res, nil
-	}
-
-	// Detecta CSVs ou JSONs soltos
-	csvCount := countFiles(cleanPath, ".csv")
-	if csvCount > 0 {
-		res.Engine = EngineCSV
-		res.FileCount = csvCount
-		res.ProbableLang = "en"
-		res.Description = "Diretório de planilhas CSV"
-		return res, nil
-	}
-
-	jsonCount := countFiles(cleanPath, ".json")
-	if jsonCount > 0 {
-		res.Engine = EngineJSON
-		res.FileCount = jsonCount
-		res.ProbableLang = "en"
-		res.Description = "Diretório de arquivos JSON"
-		return res, nil
 	}
 
 	return res, nil
