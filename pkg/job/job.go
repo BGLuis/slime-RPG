@@ -605,6 +605,9 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		j.mu.Unlock()
 		return ErrRateLimited
 	}
+	if eng.Stats().CircuitOpen {
+		return provider.ErrCircuitBreakerOpen
+	}
 	return nil
 }
 
