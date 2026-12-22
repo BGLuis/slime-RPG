@@ -1,6 +1,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,12 @@ var (
 	ErrNoProvider        = errors.New("a translation provider is required unless memory-only mode is enabled")
 	ErrRateLimited       = errors.New("provider rate limit reached: enable the proxy pool or use a VPN and run again")
 	ErrReviewRejected    = errors.New("translation rejected during manual review: no files were written")
+	ErrCorrectionRefused = errors.New("the game format does not accept this text: keep codes such as %s and %d as in the original")
+	ErrEmptyCorrection   = errors.New("a correction cannot be empty")
+	ErrGameNotWritten    = errors.New("the translation never reached the game: translate again to apply the corrections")
+	ErrWriteCancelled    = errors.New("cancelled: the corrections did not reach the game, they go in with the next translation")
+	ErrNeedsFullRun      = errors.New("saved to memory only: this run skipped files that may share the text, run a full translation to apply the corrections")
+	ErrContainerOutput   = errors.New("saved to memory only: corrections cannot rebuild a game container in a separate output folder, run a full translation")
 )
 
 // ConfigSchemaField define um campo de configuração dinâmica exposto por plugins de tradução.
@@ -156,6 +163,16 @@ type Job struct {
 	exitCode      int
 	backupPath    string
 	metaPath      string
+
+	// Estado da revisão, válido enquanto o job existir.
+	writeMu   sync.Mutex         // serializa WriteCorrections
+	originals []*extractedFile   // arquivos com texto do último Run gravado, com o conteúdo original
+	cached    map[uniqueKey]bool // textos que o Run resolveu pela memória
+	corrected map[string]bool    // id do segmento corrigido -> falta gravar no jogo
+	blocked   error              // por que as correções não podem ir para o jogo; nil se podem
+	format    formats.Format     // formato do último Run gravado
+	inPlace   bool               // o último Run gravou na própria pasta do jogo
+	recheck   bool               // o jogo foi alterado fora do job depois do Run
 }
 
 // NewJob cria um novo orquestrador para a configuração fornecida.
@@ -171,6 +188,8 @@ func NewJob(cfg Config, bus event.Bus, mem *memory.TranslationMemory, prov provi
 		phase:       event.PhasePrescan,
 		fileIndex:   make(map[string]int),
 		segmentsMap: make(map[string]*model.Segment),
+		corrected:   make(map[string]bool),
+		blocked:     ErrGameNotWritten,
 	}
 }
 
@@ -361,47 +380,6 @@ func (j *Job) Cancel() {
 	}
 }
 
-// ApplyCorrection permite editar um segmento ou travá-lo como locked na tela de Revisão.
-func (j *Job) ApplyCorrection(segmentID, newTarget string, locked bool) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-
-	seg, found := j.segmentsMap[segmentID]
-	if !found {
-		return fmt.Errorf("segment %s not found", segmentID)
-	}
-
-	status := memory.StatusReviewed
-	if locked {
-		status = memory.StatusLocked
-	}
-
-	updated := seg.WithTarget(newTarget)
-	j.segmentsMap[segmentID] = updated
-
-	for i, s := range j.segments {
-		if s.ID() == segmentID {
-			j.segments[i] = updated
-			break
-		}
-	}
-
-	// Persiste imediatamente na Translation Memory local
-	if j.mem != nil {
-		entry := memory.Entry{
-			SrcLang:    j.cfg.SourceLang,
-			TgtLang:    j.cfg.TargetLang,
-			SourceText: seg.Source(),
-			TargetText: newTarget,
-			Engine:     "manual",
-			Status:     status,
-		}
-		_ = j.mem.StoreBatch(context.Background(), []memory.Entry{entry})
-	}
-
-	return nil
-}
-
 // ReviewItem representa um segmento formatado para exibição e edição nas interfaces TUI/GUI.
 type ReviewItem struct {
 	ID         string   `json:"id"`
@@ -469,6 +447,11 @@ type extractedFile struct {
 	data     []byte
 	segments []*model.Segment
 	err      error
+
+	first    int             // posição do primeiro segmento em Job.segments
+	reviewed map[string]bool // segmentos cuja tradução o usuário decidiu na revisão
+	guarded  map[string]bool // segmentos que a proteção pré-injeção devolveu ao original
+	pending  []string        // ids, em Job.segments, das correções a gravar
 }
 
 // Run executa a tradução completa: backup, seleção incremental, extração,
@@ -561,6 +544,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	if _, err := ws.Commit(); err != nil {
 		return fmt.Errorf("failed to commit translated files: %w", err)
 	}
+	j.keepOriginals(ws, plan, extracted, cached)
 
 	j.setPhase(event.PhaseCommitting, "Atualizando metadado (.slime/meta.json)...")
 	j.recordMetadata(ws, plan, det, backupDir, statuses)
@@ -571,31 +555,14 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		for _, f := range files {
 			candidates = append(candidates, f.Rel)
 		}
-		healRes, valErr := validator.Heal(ctx, ws.OutputDir(), validator.Options{
-			OriginalDir: backupDir,
-			RunRuntime:  true,
-			SceneTour:   j.cfg.SceneTour,
-		}, candidates, func(msg string) {
+		_, broken, checkErr := j.postCheck(ctx, ws, plan, det, backupDir, candidates, statuses)
+		if checkErr != nil {
 			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 				Phase:   event.PhaseCommitting,
-				Message: msg,
+				Message: "Aviso: verificação pós-tradução falhou: " + checkErr.Error(),
 			})
-		})
-		if valErr != nil {
-			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
-				Phase:   event.PhaseCommitting,
-				Message: "Aviso: verificação pós-tradução falhou: " + valErr.Error(),
-			})
-		} else {
-			if len(healRes.Actions) > 0 {
-				for _, act := range healRes.Actions {
-					statuses[act.File] = metadata.StatusPartial
-				}
-				j.recordMetadata(ws, plan, det, backupDir, statuses)
-			}
-			if healRes.Report.HasErrors() && !onlyPreexistingRuntimeErrors(ctx, backupDir, healRes.Report) {
-				return fmt.Errorf("verificação pós-tradução encontrou %d erro(s) (ex.: %s)", healRes.Report.ErrorCount(), healRes.Report.Issues[0].Message)
-			}
+		} else if broken != nil {
+			return broken
 		}
 	}
 
@@ -606,6 +573,38 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		return ErrRateLimited
 	}
 	return nil
+}
+
+// postCheck executa a verificação pós-tradução, que reverte os trechos que
+// quebram o jogo. Devolve os arquivos em que reverteu algo, o erro que ela não
+// conseguiu corrigir e a falha da própria verificação.
+func (j *Job) postCheck(ctx context.Context, ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, candidates []string, statuses map[string]string) (reverted []string, broken, checkErr error) {
+	res, err := validator.Heal(ctx, ws.OutputDir(), validator.Options{
+		OriginalDir: backupDir,
+		RunRuntime:  true,
+		SceneTour:   j.cfg.SceneTour,
+	}, candidates, func(msg string) {
+		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+			Phase:   event.PhaseCommitting,
+			Message: msg,
+		})
+	})
+	if res != nil {
+		for _, act := range res.Actions {
+			statuses[act.File] = metadata.StatusPartial
+			reverted = append(reverted, act.File)
+		}
+	}
+	if len(reverted) > 0 {
+		j.recordMetadata(ws, plan, det, backupDir, statuses)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if res.Report.HasErrors() && !onlyPreexistingRuntimeErrors(ctx, backupDir, res.Report) {
+		broken = fmt.Errorf("verificação pós-tradução encontrou %d erro(s) (ex.: %s)", res.Report.ErrorCount(), res.Report.Issues[0].Message)
+	}
+	return reverted, broken, nil
 }
 
 // prepare detecta o jogo e monta o plano de arquivos.
@@ -926,6 +925,38 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 // inject reinsere as traduções em cada arquivo e grava o resultado na pasta de
 // processamento. Devolve o status final de cada arquivo para o metadado.
 func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translations map[uniqueKey]string, cached map[uniqueKey]bool) map[string]string {
+	statuses, all := j.injectFiles(ws, files, translations, cached)
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.originals, j.format, j.blocked = nil, nil, ErrGameNotWritten
+	j.corrected = make(map[string]bool)
+	next := 0
+	for _, f := range files {
+		if f.err == nil {
+			f.first = next
+			next += len(f.segments)
+		}
+	}
+	j.segments = all
+	j.segmentsMap = make(map[string]*model.Segment, len(all))
+	for i, s := range all {
+		// O id leva só o nome do arquivo: dois a/texto.json e b/texto.json se
+		// repetem, e a correção de um iria para o outro.
+		if _, taken := j.segmentsMap[s.ID()]; taken {
+			if unique, err := model.NewSegment(fmt.Sprintf("%s@%d", s.ID(), i), s.Source(), s.Kind(), s.Context(), s.Constraints()); err == nil {
+				s = unique.WithTarget(s.Target())
+				all[i] = s
+			}
+		}
+		j.segmentsMap[s.ID()] = s
+	}
+	return statuses
+}
+
+// injectFiles faz o trabalho de inject e devolve também os segmentos gravados,
+// na ordem dos arquivos. Um segmento que já traz tradução fica com ela.
+func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, translations map[uniqueKey]string, cached map[uniqueKey]bool) (map[string]string, []*model.Segment) {
 	statuses := make(map[string]string)
 	var all []*model.Segment
 	var assets *validator.AssetIndex
@@ -970,20 +1001,25 @@ func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translatio
 		allCached := true
 		for i, s := range f.segments {
 			k := uniqueKey{s.Kind(), s.Source()}
-			target := translations[k]
-			if target == "" {
-				target = s.Source()
-			}
+			target := cmp.Or(s.Target(), translations[k], s.Source())
 			resolved[i] = s.WithTarget(target)
 			if !cached[k] {
 				allCached = false
-				if j.untranslated(resolved[i]) {
+				if j.untranslated(resolved[i]) && !f.reviewed[s.ID()] && !f.guarded[s.ID()] {
 					missing++
 				}
 			}
 		}
-		var guardWarnings []string
-		resolved, guardWarnings = validator.GuardSegments(ws.InputDir(), rel, resolved, assets)
+		safe, guardWarnings := validator.GuardSegments(ws.InputDir(), rel, resolved, assets)
+		for i, s := range safe {
+			if s.Target() != resolved[i].Target() {
+				if f.guarded == nil {
+					f.guarded = make(map[string]bool)
+				}
+				f.guarded[s.ID()] = true
+			}
+		}
+		resolved = safe
 		for _, w := range guardWarnings {
 			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 				Phase:   event.PhaseCommitting,
@@ -1015,14 +1051,7 @@ func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translatio
 		}
 	}
 
-	j.mu.Lock()
-	j.segments = all
-	j.segmentsMap = make(map[string]*model.Segment, len(all))
-	for _, s := range all {
-		j.segmentsMap[s.ID()] = s
-	}
-	j.mu.Unlock()
-	return statuses
+	return statuses, all
 }
 
 // untranslated indica um segmento que voltou igual ao original: entre idiomas
@@ -1038,22 +1067,24 @@ func (j *Job) untranslated(s *model.Segment) bool {
 // repack regrava os contêineres com arquivos traduzidos e gera o Data.wolf
 // quando o modo de reempacotamento está ligado. Falhar aqui só perde o
 // contêiner: os arquivos soltos traduzidos continuam sendo gravados.
-func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) {
-	if err := plan.Rebuild(ws.ProcessDir()); err != nil {
+func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) error {
+	rebuildErr := plan.Rebuild(ws.ProcessDir())
+	if rebuildErr != nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhaseCommitting,
-			Message: "Aviso: não foi possível regravar um contêiner (.wolf, .pck): " + err.Error(),
+			Message: "Aviso: não foi possível regravar um contêiner (.wolf, .pck): " + rebuildErr.Error(),
 		})
 	}
 	rel, err := plan.Repack(ws.ProcessDir())
 	if err == nil {
-		return
+		return rebuildErr
 	}
 	_ = os.Remove(filepath.Join(ws.ProcessDir(), filepath.FromSlash(rel)))
 	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 		Phase:   event.PhaseCommitting,
 		Message: "Aviso: não foi possível reempacotar " + rel + ": " + err.Error(),
 	})
+	return errors.Join(rebuildErr, err)
 }
 
 func writeProcess(ws *workspace.Workspace, rel string, data []byte) error {

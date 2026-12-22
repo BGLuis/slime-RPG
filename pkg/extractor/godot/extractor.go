@@ -164,6 +164,11 @@ func (e *Extractor) extractScript(rel string, data []byte, scripts []*unicode.Ra
 	return out, nil
 }
 
+// Accepts indica se target mantém os especificadores de formato de source.
+func (e *Extractor) Accepts(source, target string) bool {
+	return slices.Equal(formatSpecs(source), formatSpecs(target))
+}
+
 // Inject grava as traduções preservando a formatação do arquivo. Uma tradução
 // que muda os especificadores de formato fica de fora: o código formata o
 // texto com argumentos na ordem do original, e "%d" recebendo uma string é
@@ -171,7 +176,7 @@ func (e *Extractor) extractScript(rel string, data []byte, scripts []*unicode.Ra
 func (e *Extractor) Inject(rel string, data []byte, segs []*model.Segment, tgtLang string) ([]byte, error) {
 	safe := make([]*model.Segment, 0, len(segs))
 	for _, s := range segs {
-		if s.IsResolved() && slices.Equal(formatSpecs(s.Source()), formatSpecs(s.Target())) {
+		if s.IsResolved() && e.Accepts(s.Source(), s.Target()) {
 			safe = append(safe, s)
 		}
 	}

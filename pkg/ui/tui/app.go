@@ -82,6 +82,11 @@ type Model struct {
 	selectedSegmentIdx int
 	editing            bool
 	editBuf            string
+	unwritten          bool // há correção que ainda não foi mandada para o jogo
+	writing            int  // gravações das correções em andamento
+	writeCtx           context.Context
+	cancelWrite        context.CancelFunc
+	leaving            bool // saindo assim que a gravação terminar
 
 	// Mensagens de status / rodapé
 	statusMsg string
@@ -157,17 +162,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleRunDone(msg)
 		return m, nil
 
+	case correctionsMsg:
+		return m, m.handleCorrections(msg)
+
 	case tea.KeyMsg:
+		if m.leaving {
+			if msg.String() == "ctrl+c" {
+				m.cancelWrite()
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "ctrl+c":
-			m.stopJob()
-			m.quitting = true
-			return m, tea.Quit
+			return m, m.quit()
 		case "q":
 			if (m.view == ViewOpenGame && !m.pathInput) || m.view == ViewResult {
-				m.stopJob()
-				m.quitting = true
-				return m, tea.Quit
+				return m, m.quit()
 			}
 		case "esc":
 			switch {
@@ -179,7 +189,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case m.view == ViewReviewing:
 				m.view = ViewResult
-				return m, nil
+				return m, m.writeCorrections()
 			case m.view == ViewConfigure:
 				m.view = ViewOpenGame
 				return m, nil
@@ -438,6 +448,7 @@ func (m *Model) applyCorrection(text string, locked bool) {
 		m.statusMsg = err.Error()
 		return
 	}
+	m.unwritten = true
 	m.statusMsg = i18n.T("tui_review_saved")
 	m.loadReview()
 }
@@ -482,11 +493,17 @@ func (m *Model) updateReviewing(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+s", "enter":
 		m.view = ViewResult
+		return m, m.writeCorrections()
 	}
 	return m, nil
 }
 
 func (m *Model) updateResult(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// As duas teclas mexem nos arquivos do jogo que a gravação está trocando.
+	if k := msg.String(); m.writing > 0 && (k == "n" || k == "v") {
+		m.statusMsg = i18n.T("tui_review_writing")
+		return m, nil
+	}
 	switch msg.String() {
 	case "n":
 		m.stopJob()

@@ -37,12 +37,17 @@ type HealResult struct {
 
 // Heal tenta corrigir automaticamente erros detectados pela validação revertendo
 // apenas as partes específicas que quebraram o jogo (usando OriginalDir ou .slime/meta.json).
+// Se ctx for cancelado antes do fim, os consertos já concluídos ficam no jogo e voltam
+// em Actions, junto com o erro do contexto; Report é o da última verificação completa.
 func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []string, logFn func(string)) (*HealResult, error) {
 	origDir := resolveOriginalDir(gameDir, opts.OriginalDir)
 	opts.OriginalDir = origDir
 
 	rep, err := Validate(ctx, gameDir, opts)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	res := &HealResult{Report: rep}
@@ -72,6 +77,9 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 
 	// Revalida após cura estática.
 	rep, err = Validate(ctx, gameDir, opts)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return res, err
 	}
@@ -86,7 +94,13 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 	if opts.RunRuntime && rep.RuntimeRan {
 		rtActions := healRuntimeByBisect(ctx, gameDir, webRoot, origWebRoot, opts, candidateFiles, emit)
 		res.Actions = append(res.Actions, rtActions...)
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
 		rep, err = Validate(ctx, gameDir, opts)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			return res, err
 		}
