@@ -712,7 +712,7 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 			if f.Read != nil {
 				ef.data, ef.err = f.Read()
 				if ef.err == nil {
-					preserveOriginal(backupDir, f.Rel, ef.data)
+					ef.err = preserveOriginal(backupDir, f.Rel, ef.data)
 				}
 			} else {
 				ef.data, ef.err = os.ReadFile(sourcePath(inputDir, backupDir, f.Rel, meta))
@@ -741,17 +741,18 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 // preserveOriginal guarda no backup um arquivo que só existia dentro de um
 // contêiner, para que o original continue disponível depois que a tradução
 // solta o substituir. Nunca sobrescreve um arquivo já presente.
-func preserveOriginal(backupDir, rel string, data []byte) {
+func preserveOriginal(backupDir, rel string, data []byte) error {
 	if backupDir == "" || !isDir(backupDir) {
-		return
+		return nil
 	}
 	path := filepath.Join(backupDir, filepath.FromSlash(rel))
 	if _, err := os.Stat(path); err == nil {
-		return
+		return nil
 	}
-	if os.MkdirAll(filepath.Dir(path), 0o755) == nil {
-		_ = os.WriteFile(path, data, 0o644)
+	if err := workspace.AtomicWriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("failed to preserve original in backup: %w", err)
 	}
+	return nil
 }
 
 // sourcePath escolhe de onde ler o texto original. Numa tradução in-place
