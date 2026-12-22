@@ -245,6 +245,7 @@ func (j *Job) Estimate(ctx context.Context) (*event.EstimateEvent, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer plan.Close()
 	backupDir := j.backupDirFor(plan)
 	files := plan.Files
 	if j.cfg.Incremental {
