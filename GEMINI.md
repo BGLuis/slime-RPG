@@ -6,7 +6,7 @@ Contexto específico deste projeto, que é a versão Go do Slime RPG. A versão 
 Este projeto é uma ferramenta modular desenvolvida em Go para extrair, mascarar variáveis (códigos protegidos), traduzir e reinjetar textos em jogos e formatos estruturados (RPG Maker, Wolf RPG, CSV, JSON).
 
 A arquitetura em Go adota:
-1. **Desktop UI (`egoist/mygo`)**: Framework em pure-Go (zero CGO) com suporte a webview nativa do SO e IPC fortemente tipado com TypeScript.
+1. **Desktop UI (`egoist/mygo`)**: Framework em pure-Go (zero CGO). A janela é desenhada na GPU pelo pacote `ui` do MyGo, sem webview.
 2. **Terminal UI (`charmbracelet/bubbletea` + `bubbles` + `lipgloss`)**: TUI reativa baseada em arquitetura Elm e orientada a mensagens concorrentes assíncronas (`tea.Msg`).
 3. **Task Runner (`Taskfile.yml`)**: Automação padrão via `task` (compilação, execução, testes, formatação e cross-compile sem CGO).
 4. **Pipeline / Chain of Responsibility (`pkg/pipeline`)**: Orquestra os passos: Cache Lookup -> Get Patterns -> Mask -> Translate -> Unmask -> Fix -> Cache Store.

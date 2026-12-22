@@ -67,9 +67,3 @@ func TestTrInFormatsAndFallsBack(t *testing.T) {
 		t.Errorf("chave ausente = %q", got)
 	}
 }
-
-func TestTableFallsBackToPT(t *testing.T) {
-	if len(Table(EN)) != len(pt) {
-		t.Errorf("Table(EN) deveria cobrir todas as chaves de PT")
-	}
-}

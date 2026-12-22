@@ -15,6 +15,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/provider/proxy"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/egoist/mygo/ui"
 )
@@ -87,7 +88,7 @@ type app struct {
 }
 
 func newApp(d deps) *app {
-	return &app{deps: d, source: "ja", target: "pt", incremental: true, fields: map[string]string{}}
+	return &app{deps: d, source: "ja", target: "pt", incremental: true, proxies: proxy.EnabledByEnv(), fields: map[string]string{}}
 }
 
 func (a *app) hasGame() bool {

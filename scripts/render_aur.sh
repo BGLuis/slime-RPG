@@ -38,7 +38,6 @@ pkgbase = slime-rpg-bin
 	arch = aarch64
 	license = MIT
 	depends = gtk3
-	depends = webkit2gtk-4.1
 	provides = slime-rpg
 	conflicts = slime-rpg
 	noextract = slime-${pkgver}-x86_64

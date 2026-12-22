@@ -19,7 +19,7 @@ Este documento detalha o desenho arquitetural do **Slime RPG** em Go, aproveitan
 ```mermaid
 flowchart TD
     subgraph UI ["Camada de Apresentação (Agnóstica)"]
-        MyGoUI["Desktop UI (MyGo + Webview)"]
+        MyGoUI["Desktop UI (MyGo)"]
         BubbleTUI["Terminal UI (Bubble Tea)"]
         HeadlessCLI["Headless CLI / CI"]
     end
@@ -177,9 +177,9 @@ type EventBus interface {
 }
 ```
 
-* **Desktop UI (`pkg/ui/desktop` - MyGo)**:
-  * Expõe métodos de controle (`StartJob`, `PauseJob`, `SelectFolder`).
-  * Envia os eventos do `EventBus` para o frontend web através de IPC tipado com TypeScript.
+* **Desktop UI (`pkg/ui/native` - MyGo)**:
+  * Interface em modo imediato desenhada na GPU, sem webview: só a thread principal lê e altera o estado.
+  * As goroutines devolvem os eventos do `EventBus` por `Window.Update`, em intervalos fixos.
 * **Terminal UI (`pkg/ui/tui` - Bubble Tea)**:
   * Transforma o canal de eventos em mensagens `tea.Msg` no loop reativo Elm, renderizando o `DataTable` e a barra de resumo sem travamento de tela.
 
@@ -210,7 +210,7 @@ slime-rpg/
 │   │   └── wolfrpg/             # Motor Wolf RPG (MPS, DataBase, DXA, Huffman)
 │   └── ui/
 │       ├── tui/                 # Bubble Tea, Bubbles e Lip Gloss
-│       └── desktop/             # MyGo Backend e bindings TypeScript
+│       └── native/              # Interface desktop do MyGo, sem webview
 ├── Taskfile.yml                 # Automação de tarefas
 ├── go.mod / go.sum              # Dependências
 └── GEMINI.md / AGENTS.md        # Diretrizes e memórias do projeto
@@ -231,7 +231,7 @@ slime-rpg/
    * Google Translate batched com rotação de proxy, DeepL e Ollama.
 5. **Sprint 5 — UIs (TUI Bubble Tea e Desktop MyGo)**:
    * Interface de terminal interativa com tabela de progresso concorrente.
-   * Janela desktop MyGo conectada via IPC tipado.
+   * Janela desktop nativa com MyGo.
 6. **Sprint 6 — Motores Binários Complexos**:
    * Wolf RPG (Huffman, DXA e arquivos binários).
    * RPG Maker legado (Ruby Marshal para `.rvdata` / `.rxdata`).
