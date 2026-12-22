@@ -54,6 +54,39 @@ func (c *assetCollector) isItemClass(asm, full string) bool {
 }
 
 func (c *assetCollector) processFiles(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
+	scripts := readScripts(files)
+	for _, sf := range files {
+		for _, obj := range sf.Objects {
+			if obj.ClassID != classIDMonoBehaviour {
+				continue
+			}
+			info, ok := scriptOf(obj, scripts, filesByBase)
+			if !ok {
+				continue
+			}
+			full := info.FullName()
+
+			switch {
+			case full == "Asuna.Dialogues.Dialogue":
+				c.collectDialogue(obj, info)
+			case full == "ANToolkit.Localization.UILocalization":
+				c.collectUILocalization(obj, info, scripts, filesByBase)
+			case full == "ANToolkit.Localization.Translation":
+				c.collectLocalizedStrings(obj, info)
+			case full == "Asuna.NewMissions.NewMission":
+				c.collectMission(obj, info, scripts, filesByBase)
+			case full == "Asuna.Journal.JournalEntry":
+				c.collectJournalEntry(obj, info)
+			case full == "ANToolkit.Level.SceneList":
+				c.collectSceneNames(obj, info)
+			case c.isItemClass(info.Assembly, full):
+				c.collectItem(obj, info)
+			}
+		}
+	}
+}
+
+func readScripts(files []*SerializedFile) map[*ObjectEntry]MonoScriptInfo {
 	scripts := make(map[*ObjectEntry]MonoScriptInfo)
 	for _, sf := range files {
 		for _, obj := range sf.Objects {
@@ -64,325 +97,323 @@ func (c *assetCollector) processFiles(files []*SerializedFile, filesByBase map[s
 			}
 		}
 	}
+	return scripts
+}
 
-	getScript := func(obj *ObjectEntry) (MonoScriptInfo, bool) {
-		if obj == nil || obj.ClassID != classIDMonoBehaviour {
-			return MonoScriptInfo{}, false
-		}
-		p, err := obj.ReadMonoBehaviourScriptPPtr()
-		if err != nil {
-			return MonoScriptInfo{}, false
-		}
-		target := ResolvePPtr(obj.File, p, filesByBase)
-		if target == nil {
-			return MonoScriptInfo{}, false
-		}
-		info, ok := scripts[target]
-		return info, ok
+func scriptOf(obj *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) (MonoScriptInfo, bool) {
+	if obj == nil || obj.ClassID != classIDMonoBehaviour {
+		return MonoScriptInfo{}, false
 	}
+	p, err := obj.ReadMonoBehaviourScriptPPtr()
+	if err != nil {
+		return MonoScriptInfo{}, false
+	}
+	target := ResolvePPtr(obj.File, p, filesByBase)
+	if target == nil {
+		return MonoScriptInfo{}, false
+	}
+	info, ok := scripts[target]
+	return info, ok
+}
 
-	readObject := func(obj *ObjectEntry, info MonoScriptInfo) (map[string]any, error) {
-		var root *TypeNode
-		if obj.File.EnableTypeTree && int(obj.TypeID) >= 0 && int(obj.TypeID) < len(obj.File.Types) {
-			root = obj.File.Types[obj.TypeID].Root
-		}
-		if root == nil {
-			var err error
-			root, err = c.pool.GetMonoBehaviourNode(info.Assembly, info.FullName())
-			if err != nil {
-				return nil, err
-			}
-		}
-		raw, err := obj.RawBytes()
+func (c *assetCollector) readObject(obj *ObjectEntry, info MonoScriptInfo) (map[string]any, error) {
+	var root *TypeNode
+	if obj.File.EnableTypeTree && int(obj.TypeID) >= 0 && int(obj.TypeID) < len(obj.File.Types) {
+		root = obj.File.Types[obj.TypeID].Root
+	}
+	if root == nil {
+		var err error
+		root, err = c.pool.GetMonoBehaviourNode(info.Assembly, info.FullName())
 		if err != nil {
 			return nil, err
 		}
-		val, err := ReadValue(root, newBinReader(raw, obj.File.LittleEndian))
-		if err != nil {
-			return nil, err
-		}
-		return asMap(val), nil
 	}
+	raw, err := obj.RawBytes()
+	if err != nil {
+		return nil, err
+	}
+	val, err := ReadValue(root, newBinReader(raw, obj.File.LittleEndian))
+	if err != nil {
+		return nil, err
+	}
+	return asMap(val), nil
+}
 
-	readUIText := func(comp *ObjectEntry) string {
-		info, ok := getScript(comp)
-		if !ok {
-			return ""
-		}
-		full := info.FullName()
-		switch full {
-		case "TMPro.TextMeshProUGUI", "TMPro.TMP_Text", "TMPro.TextMeshPro":
-			m, err := readObject(comp, info)
-			if err == nil {
-				return asString(m["m_text"])
-			}
-		case "UnityEngine.UI.Text":
-			m, err := readObject(comp, info)
-			if err == nil {
-				return asString(m["m_Text"])
-			}
-		}
+func (c *assetCollector) readUIText(comp *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) string {
+	info, ok := scriptOf(comp, scripts, filesByBase)
+	if !ok {
 		return ""
 	}
+	full := info.FullName()
+	switch full {
+	case "TMPro.TextMeshProUGUI", "TMPro.TMP_Text", "TMPro.TextMeshPro":
+		m, err := c.readObject(comp, info)
+		if err == nil {
+			return asString(m["m_text"])
+		}
+	case "UnityEngine.UI.Text":
+		m, err := c.readObject(comp, info)
+		if err == nil {
+			return asString(m["m_Text"])
+		}
+	}
+	return ""
+}
 
-	for _, sf := range files {
-		for _, obj := range sf.Objects {
-			if obj.ClassID != classIDMonoBehaviour {
+func (c *assetCollector) collectDialogue(obj *ObjectEntry, info MonoScriptInfo) {
+	m, err := c.readObject(obj, info)
+	if err != nil || asBool(m["IgnoreLocalization"]) {
+		return
+	}
+	guid := asString(m["Guid"])
+	if guid == "" || c.seenDialogues[guid] {
+		return
+	}
+	var lines []translationJsonLine
+	for _, lv := range asSlice(m["Lines"]) {
+		lm := asMap(lv)
+		if lm == nil || asBool(lm["IgnoreLocalization"]) {
+			continue
+		}
+		lid := asString(lm["LineID"])
+		ltxt := asString(lm["Text"])
+		var choices []translationJsonChoice
+		for _, cv := range asSlice(lm["persistentChoices"]) {
+			cm := asMap(cv)
+			if cm == nil || asBool(cm["IgnoreLocalization"]) {
 				continue
 			}
-			info, ok := getScript(obj)
-			if !ok {
-				continue
-			}
-			full := info.FullName()
-
-			switch {
-			case full == "Asuna.Dialogues.Dialogue":
-				m, err := readObject(obj, info)
-				if err != nil || asBool(m["IgnoreLocalization"]) {
-					continue
-				}
-				guid := asString(m["Guid"])
-				if guid == "" || c.seenDialogues[guid] {
-					continue
-				}
-				var lines []translationJsonLine
-				for _, lv := range asSlice(m["Lines"]) {
-					lm := asMap(lv)
-					if lm == nil || asBool(lm["IgnoreLocalization"]) {
-						continue
-					}
-					lid := asString(lm["LineID"])
-					ltxt := asString(lm["Text"])
-					var choices []translationJsonChoice
-					for _, cv := range asSlice(lm["persistentChoices"]) {
-						cm := asMap(cv)
-						if cm == nil || asBool(cm["IgnoreLocalization"]) {
-							continue
-						}
-						cid := asString(cm["ChoiceID"])
-						ctxt := asString(cm["Text"])
-						if ctxt != "" || cid != "" {
-							choices = append(choices, translationJsonChoice{
-								ChoiceID:     cid,
-								OriginalText: ctxt,
-								Text:         ctxt,
-								Tags:         []any{},
-							})
-						}
-					}
-					if choices == nil {
-						choices = []translationJsonChoice{}
-					}
-					if ltxt != "" || len(choices) > 0 {
-						lines = append(lines, translationJsonLine{
-							LineID:       lid,
-							OriginalText: ltxt,
-							Text:         ltxt,
-							Choices:      choices,
-							Tags:         []any{},
-						})
-					}
-				}
-				if len(lines) > 0 {
-					c.seenDialogues[guid] = true
-					c.dialogues = append(c.dialogues, translationJsonDialogue{
-						Name:  asString(m["m_Name"]),
-						Guid:  guid,
-						Lines: lines,
-						Tags:  []any{},
-					})
-				}
-
-			case full == "ANToolkit.Localization.UILocalization":
-				m, err := readObject(obj, info)
-				if err != nil || asBool(m["IgnoreTranslation"]) || asBool(m["isPlaceholderText"]) {
-					continue
-				}
-				guid := asString(m["guid"])
-				if guid == "" || c.seenUILocs[guid] {
-					continue
-				}
-				var txt string
-				if fid, pid, ok := asPPtr(m["textMeshPro"]); ok && pid != 0 {
-					txt = readUIText(ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase))
-				}
-				if txt == "" {
-					if fid, pid, ok := asPPtr(m["uiText"]); ok && pid != 0 {
-						txt = readUIText(ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase))
-					}
-				}
-				if txt == "" {
-					if fid, pid, ok := asPPtr(m["m_GameObject"]); ok && pid != 0 {
-						goObj := ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase)
-						if goObj != nil && goObj.ClassID == classIDGameObject {
-							if comps, err := goObj.ReadGameObjectComponents(); err == nil {
-								for _, cp := range comps {
-									co := ResolvePPtr(goObj.File, cp, filesByBase)
-									if t := readUIText(co); t != "" {
-										txt = t
-										break
-									}
-								}
-							}
-						}
-					}
-				}
-				if txt == "" {
-					txt = asString(m["_originalText"])
-				}
-				if txt != "" {
-					c.seenUILocs[guid] = true
-					c.uiLocs = append(c.uiLocs, translationJsonUILoc{
-						Guid:         guid,
-						Duplicates:   []string{},
-						OriginalText: txt,
-						Text:         txt,
-						Tags:         []any{},
-					})
-				}
-
-			case full == "ANToolkit.Localization.Translation":
-				m, err := readObject(obj, info)
-				if err != nil {
-					continue
-				}
-				for _, lv := range asSlice(m["Localized"]) {
-					lm := asMap(lv)
-					if lm == nil {
-						continue
-					}
-					ident := asString(lm["Identifier"])
-					orig := asString(lm["originalText"])
-					if ident != "" && !c.seenLocStr[ident] {
-						c.seenLocStr[ident] = true
-						c.localizedStrings = append(c.localizedStrings, translationLocalizedString{
-							Identifier:   ident,
-							OriginalText: orig,
-							Text:         orig,
-						})
-					}
-				}
-
-			case full == "Asuna.NewMissions.NewMission":
-				m, err := readObject(obj, info)
-				if err != nil {
-					continue
-				}
-				mid := asString(m["m_Name"])
-				if mid == "" || c.seenMissions[mid] {
-					continue
-				}
-				tasks := []translationJsonMissionTask{}
-				for _, tv := range asSlice(m["Tasks"]) {
-					fid, pid, ok := asPPtr(tv)
-					if !ok || pid == 0 {
-						continue
-					}
-					tobj := ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase)
-					tinfo, tok := getScript(tobj)
-					if !tok {
-						continue
-					}
-					tm, err := readObject(tobj, tinfo)
-					if err != nil {
-						continue
-					}
-					tid := asString(tm["m_Name"])
-					tname := asString(tm["DefaultDisplayName"])
-					if tid != "" {
-						tasks = append(tasks, translationJsonMissionTask{
-							Id:                    tid,
-							DisplayName:           tname,
-							TranslatedDisplayName: tname,
-							Tags:                  []any{},
-						})
-					}
-				}
-				mname := asString(m["DisplayName"])
-				mdesc := asString(m["Description"])
-				c.seenMissions[mid] = true
-				c.missions = append(c.missions, translationJsonMission{
-					Id:                    mid,
-					Name:                  mname,
-					Description:           mdesc,
-					Tasks:                 tasks,
-					TranslatedName:        mname,
-					TranslatedDescription: mdesc,
-					Tags:                  []any{},
-				})
-
-			case full == "Asuna.Journal.JournalEntry":
-				m, err := readObject(obj, info)
-				if err != nil {
-					continue
-				}
-				cat := strings.ReplaceAll(strings.ToLower(asString(m["Category"])), " ", "_")
-				name := asString(m["Name"])
-				if name == "" {
-					continue
-				}
-				jid := cat + ":" + strings.ReplaceAll(strings.ToLower(name), " ", "_")
-				if c.seenJournals[jid] {
-					continue
-				}
-				contents := asString(m["Contents"])
-				c.seenJournals[jid] = true
-				c.journals = append(c.journals, translationJsonJournalEntry{
-					Id:                 jid,
-					Name:               name,
-					Contents:           contents,
-					TranslatedName:     name,
-					TranslatedContents: contents,
-					Tags:               []any{},
-				})
-
-			case full == "ANToolkit.Level.SceneList":
-				m, err := readObject(obj, info)
-				if err != nil {
-					continue
-				}
-				for _, sv := range asSlice(m["Infos"]) {
-					sm := asMap(sv)
-					if sm == nil {
-						continue
-					}
-					sid := asString(sm["SceneID"])
-					sname := asString(sm["DisplayName"])
-					if sid != "" && sname != "" && !c.seenScenes[sid] {
-						c.seenScenes[sid] = true
-						c.scenes = append(c.scenes, translationJsonSceneName{
-							Id:             sid,
-							Name:           sname,
-							TranslatedName: sname,
-							Tags:           []any{},
-						})
-					}
-				}
-
-			case c.isItemClass(info.Assembly, full):
-				m, err := readObject(obj, info)
-				if err != nil {
-					continue
-				}
-				guid := asString(m["TranslationGuid"])
-				name := asString(m["Name"])
-				desc := asString(m["Description"])
-				if guid == "" || (name == "" && desc == "") || c.seenItems[guid] {
-					continue
-				}
-				c.seenItems[guid] = true
-				c.items = append(c.items, translationJsonItem{
-					Id:                    guid,
-					Name:                  name,
-					Description:           desc,
-					TranslatedName:        name,
-					TranslatedDescription: desc,
-					Tags:                  []any{},
+			cid := asString(cm["ChoiceID"])
+			ctxt := asString(cm["Text"])
+			if ctxt != "" || cid != "" {
+				choices = append(choices, translationJsonChoice{
+					ChoiceID:     cid,
+					OriginalText: ctxt,
+					Text:         ctxt,
+					Tags:         []any{},
 				})
 			}
 		}
+		if choices == nil {
+			choices = []translationJsonChoice{}
+		}
+		if ltxt != "" || len(choices) > 0 {
+			lines = append(lines, translationJsonLine{
+				LineID:       lid,
+				OriginalText: ltxt,
+				Text:         ltxt,
+				Choices:      choices,
+				Tags:         []any{},
+			})
+		}
 	}
+	if len(lines) > 0 {
+		c.seenDialogues[guid] = true
+		c.dialogues = append(c.dialogues, translationJsonDialogue{
+			Name:  asString(m["m_Name"]),
+			Guid:  guid,
+			Lines: lines,
+			Tags:  []any{},
+		})
+	}
+}
+
+func (c *assetCollector) collectUILocalization(obj *ObjectEntry, info MonoScriptInfo, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) {
+	m, err := c.readObject(obj, info)
+	if err != nil || asBool(m["IgnoreTranslation"]) || asBool(m["isPlaceholderText"]) {
+		return
+	}
+	guid := asString(m["guid"])
+	if guid == "" || c.seenUILocs[guid] {
+		return
+	}
+	txt := c.uiLocalizationText(obj, m, scripts, filesByBase)
+	if txt != "" {
+		c.seenUILocs[guid] = true
+		c.uiLocs = append(c.uiLocs, translationJsonUILoc{
+			Guid:         guid,
+			Duplicates:   []string{},
+			OriginalText: txt,
+			Text:         txt,
+			Tags:         []any{},
+		})
+	}
+}
+
+func (c *assetCollector) uiLocalizationText(obj *ObjectEntry, m map[string]any, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) string {
+	var txt string
+	if fid, pid, ok := asPPtr(m["textMeshPro"]); ok && pid != 0 {
+		txt = c.readUIText(ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase), scripts, filesByBase)
+	}
+	if txt == "" {
+		if fid, pid, ok := asPPtr(m["uiText"]); ok && pid != 0 {
+			txt = c.readUIText(ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase), scripts, filesByBase)
+		}
+	}
+	if txt == "" {
+		if fid, pid, ok := asPPtr(m["m_GameObject"]); ok && pid != 0 {
+			goObj := ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase)
+			if goObj != nil && goObj.ClassID == classIDGameObject {
+				if comps, err := goObj.ReadGameObjectComponents(); err == nil {
+					for _, cp := range comps {
+						co := ResolvePPtr(goObj.File, cp, filesByBase)
+						if t := c.readUIText(co, scripts, filesByBase); t != "" {
+							txt = t
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if txt == "" {
+		txt = asString(m["_originalText"])
+	}
+	return txt
+}
+
+func (c *assetCollector) collectLocalizedStrings(obj *ObjectEntry, info MonoScriptInfo) {
+	m, err := c.readObject(obj, info)
+	if err != nil {
+		return
+	}
+	for _, lv := range asSlice(m["Localized"]) {
+		lm := asMap(lv)
+		if lm == nil {
+			continue
+		}
+		ident := asString(lm["Identifier"])
+		orig := asString(lm["originalText"])
+		if ident != "" && !c.seenLocStr[ident] {
+			c.seenLocStr[ident] = true
+			c.localizedStrings = append(c.localizedStrings, translationLocalizedString{
+				Identifier:   ident,
+				OriginalText: orig,
+				Text:         orig,
+			})
+		}
+	}
+}
+
+func (c *assetCollector) collectMission(obj *ObjectEntry, info MonoScriptInfo, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) {
+	m, err := c.readObject(obj, info)
+	if err != nil {
+		return
+	}
+	mid := asString(m["m_Name"])
+	if mid == "" || c.seenMissions[mid] {
+		return
+	}
+	tasks := []translationJsonMissionTask{}
+	for _, tv := range asSlice(m["Tasks"]) {
+		fid, pid, ok := asPPtr(tv)
+		if !ok || pid == 0 {
+			continue
+		}
+		tobj := ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase)
+		tinfo, tok := scriptOf(tobj, scripts, filesByBase)
+		if !tok {
+			continue
+		}
+		tm, err := c.readObject(tobj, tinfo)
+		if err != nil {
+			continue
+		}
+		tid := asString(tm["m_Name"])
+		tname := asString(tm["DefaultDisplayName"])
+		if tid != "" {
+			tasks = append(tasks, translationJsonMissionTask{
+				Id:                    tid,
+				DisplayName:           tname,
+				TranslatedDisplayName: tname,
+				Tags:                  []any{},
+			})
+		}
+	}
+	mname := asString(m["DisplayName"])
+	mdesc := asString(m["Description"])
+	c.seenMissions[mid] = true
+	c.missions = append(c.missions, translationJsonMission{
+		Id:                    mid,
+		Name:                  mname,
+		Description:           mdesc,
+		Tasks:                 tasks,
+		TranslatedName:        mname,
+		TranslatedDescription: mdesc,
+		Tags:                  []any{},
+	})
+}
+
+func (c *assetCollector) collectJournalEntry(obj *ObjectEntry, info MonoScriptInfo) {
+	m, err := c.readObject(obj, info)
+	if err != nil {
+		return
+	}
+	cat := strings.ReplaceAll(strings.ToLower(asString(m["Category"])), " ", "_")
+	name := asString(m["Name"])
+	if name == "" {
+		return
+	}
+	jid := cat + ":" + strings.ReplaceAll(strings.ToLower(name), " ", "_")
+	if c.seenJournals[jid] {
+		return
+	}
+	contents := asString(m["Contents"])
+	c.seenJournals[jid] = true
+	c.journals = append(c.journals, translationJsonJournalEntry{
+		Id:                 jid,
+		Name:               name,
+		Contents:           contents,
+		TranslatedName:     name,
+		TranslatedContents: contents,
+		Tags:               []any{},
+	})
+}
+
+func (c *assetCollector) collectSceneNames(obj *ObjectEntry, info MonoScriptInfo) {
+	m, err := c.readObject(obj, info)
+	if err != nil {
+		return
+	}
+	for _, sv := range asSlice(m["Infos"]) {
+		sm := asMap(sv)
+		if sm == nil {
+			continue
+		}
+		sid := asString(sm["SceneID"])
+		sname := asString(sm["DisplayName"])
+		if sid != "" && sname != "" && !c.seenScenes[sid] {
+			c.seenScenes[sid] = true
+			c.scenes = append(c.scenes, translationJsonSceneName{
+				Id:             sid,
+				Name:           sname,
+				TranslatedName: sname,
+				Tags:           []any{},
+			})
+		}
+	}
+}
+
+func (c *assetCollector) collectItem(obj *ObjectEntry, info MonoScriptInfo) {
+	m, err := c.readObject(obj, info)
+	if err != nil {
+		return
+	}
+	guid := asString(m["TranslationGuid"])
+	name := asString(m["Name"])
+	desc := asString(m["Description"])
+	if guid == "" || (name == "" && desc == "") || c.seenItems[guid] {
+		return
+	}
+	c.seenItems[guid] = true
+	c.items = append(c.items, translationJsonItem{
+		Id:                    guid,
+		Name:                  name,
+		Description:           desc,
+		TranslatedName:        name,
+		TranslatedDescription: desc,
+		Tags:                  []any{},
+	})
 }
 
 func (c *assetCollector) marshal() ([]byte, error) {
