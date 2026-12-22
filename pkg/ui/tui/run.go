@@ -1,24 +1,16 @@
 package tui
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"strings"
 
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
-	"github.com/BGLuis/slime-rpg/pkg/memory"
-	"github.com/BGLuis/slime-rpg/pkg/paths"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
-	"github.com/BGLuis/slime-rpg/pkg/provider/deepl"
-	"github.com/BGLuis/slime-rpg/pkg/provider/google"
-	"github.com/BGLuis/slime-rpg/pkg/provider/ollama"
-	"github.com/BGLuis/slime-rpg/pkg/provider/proxy"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -28,17 +20,11 @@ var providerIDs = []string{"google", "deepl", "ollama", ""}
 // providerHints são as chaves i18n da dica de cada provedor, na mesma ordem de providerIDs.
 var providerHints = []string{"ui_hint_google", "ui_hint_deepl", "ui_hint_ollama", "tui_hint_memory"}
 
-// ProviderFactory cria o provedor escolhido na tela Configurar.
-type ProviderFactory func(p ProviderParams) (provider.Provider, error)
-
-// ProviderParams reúne o que a tela Configurar coletou para criar o provedor.
-type ProviderParams struct {
-	ID, APIKey, Model, Host string
-	Proxies                 bool
-}
-
-// MemoryOpener abre a Memória de Tradução usada pelo job.
-type MemoryOpener func() (*memory.TranslationMemory, error)
+type (
+	ProviderFactory = session.ProviderFactory
+	ProviderParams  = session.ProviderParams
+	MemoryOpener    = session.MemoryOpener
+)
 
 // Option personaliza as dependências do Model (os testes injetam provedor falso).
 type Option func(*Model)
@@ -55,41 +41,6 @@ type eventMsg struct {
 type runDoneMsg struct {
 	job *job.Job
 	err error
-}
-
-func defaultProvider(p ProviderParams) (provider.Provider, error) {
-	switch p.ID {
-	case "deepl":
-		key := cmp.Or(p.APIKey, os.Getenv("DEEPL_API_KEY"))
-		if key == "" {
-			return nil, errors.New(i18n.T("tui_err_deepl_key"))
-		}
-		return deepl.NewDeepLTranslator(key), nil
-	case "ollama":
-		model := cmp.Or(p.Model, os.Getenv("OLLAMA_MODEL"))
-		if model == "" {
-			return nil, errors.New(i18n.T("tui_err_ollama_model"))
-		}
-		endpoint := cmp.Or(p.Host, os.Getenv("OLLAMA_HOST"), ollama.DefaultEndpoint)
-		return ollama.NewOllamaTranslator(endpoint, model, ""), nil
-	case "google":
-		pm := proxy.NewManager(p.Proxies, nil)
-		pm.UsePublicSources()
-		return google.NewGoogleTranslator(pm), nil
-	}
-	return nil, errors.New(i18n.T("tui_err_unknown_provider", p.ID))
-}
-
-func defaultMemory() (*memory.TranslationMemory, error) {
-	path, err := paths.MemoryDBPath()
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", i18n.T("tui_err_memory_path"), err)
-	}
-	mem, err := memory.New(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", i18n.T("tui_err_memory_open", path), err)
-	}
-	return mem, nil
 }
 
 func (m *Model) memoryOnly() bool { return m.selectedProvider == len(providerIDs)-1 }
@@ -249,21 +200,4 @@ func (m *Model) togglePause() {
 		m.job.Pause()
 	}
 	m.paused = !m.paused
-}
-
-// runErrorText traduz o erro do job para a tela de resultado.
-func runErrorText(err error) string {
-	switch {
-	case err == nil:
-		return ""
-	case errors.Is(err, context.Canceled):
-		return i18n.T("tui_run_canceled")
-	case errors.Is(err, job.ErrRateLimited):
-		return i18n.T("tui_run_rate_limited")
-	case errors.Is(err, provider.ErrAuthFailed):
-		return i18n.T("tui_run_auth")
-	case errors.Is(err, provider.ErrUnavailable), errors.Is(err, provider.ErrCircuitBreakerOpen):
-		return i18n.T("tui_run_unavailable", err.Error())
-	}
-	return err.Error()
 }

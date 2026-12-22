@@ -13,6 +13,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/BGLuis/slime-rpg/pkg/ui/theme"
 	"github.com/BGLuis/slime-rpg/pkg/validator"
 	tea "github.com/charmbracelet/bubbletea"
@@ -93,8 +94,8 @@ func NewModel(initialDir string, opts ...Option) *Model {
 		initialDir = "."
 	}
 	m := &Model{
-		newProvider:  defaultProvider,
-		openMemory:   defaultMemory,
+		newProvider:  session.NewProvider,
+		openMemory:   session.OpenMemory,
 		view:         ViewOpenGame,
 		width:        100,
 		height:       32,

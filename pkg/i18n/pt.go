@@ -38,6 +38,7 @@ OPÇÕES DE TRADUÇÃO:
   --tour             Durante --check, testa carregamento de mapas e cenas comuns
   --json             Emite eventos em JSON Lines para automação
   --tui / --gui      Força a interface de terminal ou desktop
+  --native           GUI desktop nativa, sem webview (experimental)
   --lang pt|en       Idioma da interface nesta execução (ou SLIME_LANG); 'slime lang en' grava a preferência
   -h, --help         Exibe esta mensagem
 
@@ -319,4 +320,22 @@ EXEMPLOS:
 	"tui_run_rate_limited":     "O provedor limitou as requisições (HTTP 429): ative os proxies ou use uma VPN e rode de novo.",
 	"tui_run_auth":             "O provedor recusou a chave de API (HTTP 401/403).",
 	"tui_run_unavailable":      "O provedor está indisponível: %s",
+	"gui_detecting":            "Procurando jogo…",
+	"gui_open_sub":             "Escolha a pasta do jogo ou um arquivo CSV/JSON.",
+	"gui_path_placeholder":     "Caminho da pasta ou do arquivo",
+	"gui_open_path":            "Abrir",
+	"gui_open_fail":            "Não foi possível abrir %s: %s",
+	"gui_back":                 "Voltar",
+	"gui_canceling":            "Cancelando…",
+	"gui_cancel_no":            "Continuar traduzindo",
+	"gui_cancel_yes":           "Cancelar tradução",
+	"gui_result_counts":        "%d completos · %d parciais · %d com erro",
+	"gui_open_backup":          "Abrir backup",
+	"gui_status_waiting":       "na fila",
+	"gui_status_process":       "processando",
+	"gui_status_cached":        "da memória",
+	"gui_status_success":       "concluído",
+	"gui_status_partial":       "parcial",
+	"gui_status_error":         "erro",
+	"gui_status_ignore":        "ignorado",
 }

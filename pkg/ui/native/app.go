@@ -1,0 +1,397 @@
+// Package native é a interface desktop desenhada pelo MyGo na GPU, sem webview.
+package native
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/event"
+	"github.com/BGLuis/slime-rpg/pkg/formats"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
+	"github.com/BGLuis/slime-rpg/pkg/job"
+	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
+	"github.com/egoist/mygo/ui"
+)
+
+type screen int
+
+const (
+	screenGame screen = iota
+	screenConfigure
+	screenRun
+)
+
+const progressInterval = 100 * time.Millisecond
+
+// providerIDs acompanha os rótulos do seletor; o último item é o modo só-memória, sem provedor.
+var providerIDs = []string{"google", "deepl", "ollama", ""}
+
+var providerHints = []string{"ui_hint_google", "ui_hint_deepl", "ui_hint_ollama", "tui_hint_memory"}
+
+// deps são os pontos de contato com a janela e o sistema, trocados nos testes.
+type deps struct {
+	// post executa fn na thread principal e pede um novo quadro.
+	post        func(fn func())
+	pickFolder  func() (string, error)
+	openPath    func(path string) error
+	newProvider session.ProviderFactory
+	openMemory  session.MemoryOpener
+	// estimateDelay evita reestimar a cada tecla digitada nas opções.
+	estimateDelay time.Duration
+}
+
+// app é o estado da interface. Só a thread principal o lê e altera; as
+// goroutines devolvem resultados por deps.post.
+type app struct {
+	deps
+	screen screen
+	errMsg string
+
+	pathInput string
+	gamePath  string
+	game      *detector.DetectionResult
+	detecting bool
+	detectSeq int
+
+	provider             int
+	source, target       string
+	incremental, proxies bool
+	apiKey, ollamaModel  string
+	ollamaHost           string
+	fields               map[string]string
+	estimate             *event.EstimateEvent
+	estimating           bool
+	estimateErr          string
+	estimateKey          string
+	estimateSeq          int
+	cancelEstimate       context.CancelFunc
+
+	job         *job.Job
+	snapshot    job.Snapshot
+	cancelRun   context.CancelFunc
+	runDone     chan struct{}
+	runErr      error
+	finished    bool
+	paused      bool
+	canceling   bool
+	askCancel   bool
+	phaseMsg    string
+	throttleMsg string
+	files       ui.ListState
+}
+
+func newApp(d deps) *app {
+	return &app{deps: d, source: "ja", target: "pt", incremental: true, fields: map[string]string{}}
+}
+
+func (a *app) hasGame() bool {
+	return a.game != nil && a.game.Engine != detector.EngineUnknown
+}
+
+func (a *app) memoryOnly() bool { return providerIDs[a.provider] == "" }
+
+// openGame detecta o jogo em path sem travar a interface.
+func (a *app) openGame(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	// O backup fica ao lado da pasta do jogo, então "." precisa virar um caminho com nome.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	a.detectSeq++
+	seq := a.detectSeq
+	a.pathInput, a.detecting, a.errMsg = path, true, ""
+	go func() {
+		det, err := detector.Detect(path)
+		a.post(func() {
+			if seq == a.detectSeq {
+				a.setGame(path, det, err)
+			}
+		})
+	}()
+}
+
+func (a *app) setGame(path string, det *detector.DetectionResult, err error) {
+	a.detecting = false
+	a.gamePath, a.game = path, det
+	a.fields = map[string]string{}
+	switch {
+	case err != nil:
+		a.game = nil
+		a.errMsg = i18n.T("gui_open_fail", path, err.Error())
+	case !a.hasGame():
+		a.errMsg = i18n.T("tui_no_game_found", path)
+	default:
+		a.source = "ja"
+		if det.ProbableLang != "" {
+			a.source = det.ProbableLang
+		}
+	}
+}
+
+func (a *app) browse() {
+	go func() {
+		path, err := a.pickFolder()
+		a.post(func() {
+			if err != nil {
+				a.errMsg = err.Error()
+				return
+			}
+			a.openGame(path)
+		})
+	}()
+}
+
+func (a *app) openInFileManager(path string) {
+	go func() {
+		if err := a.openPath(path); err != nil {
+			a.post(func() { a.errMsg = i18n.T("gui_open_fail", path, err.Error()) })
+		}
+	}()
+}
+
+func (a *app) schema() []job.ConfigSchemaField {
+	if a.game == nil {
+		return nil
+	}
+	return job.ExtractorSchema(string(a.game.Engine)).Fields
+}
+
+func (a *app) extractorOptions() map[string]string {
+	opts := map[string]string{}
+	for _, f := range a.schema() {
+		if v := strings.TrimSpace(a.fields[f.Key]); v != "" {
+			opts[f.Key] = v
+		}
+	}
+	return opts
+}
+
+func (a *app) config() job.Config {
+	cfg := job.Config{
+		GamePath:         a.gamePath,
+		ProviderName:     providerIDs[a.provider],
+		SourceLang:       a.source,
+		TargetLang:       a.target,
+		Incremental:      a.incremental,
+		EnableProxies:    a.proxies,
+		BackupEnabled:    true,
+		MemoryOnly:       a.memoryOnly(),
+		ExtractorOptions: a.extractorOptions(),
+	}
+	if cfg.MemoryOnly {
+		cfg.ProviderName = providerIDs[0]
+	}
+	return cfg
+}
+
+// syncEstimate agenda uma nova estimativa quando algo que a influencia mudou.
+func (a *app) syncEstimate() {
+	cfg := a.config()
+	key := fmt.Sprint(cfg.GamePath, "|", a.provider, "|", cfg.SourceLang, "|", cfg.TargetLang, "|", cfg.Incremental, "|", cfg.ExtractorOptions)
+	if key == a.estimateKey {
+		return
+	}
+	a.stopEstimate()
+	a.estimateKey, a.estimating, a.estimateErr = key, true, ""
+	seq := a.estimateSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelEstimate = cancel
+	go func() {
+		defer cancel()
+		select {
+		case <-time.After(a.estimateDelay):
+		case <-ctx.Done():
+			return
+		}
+		est, err := a.runEstimate(ctx, cfg)
+		a.post(func() {
+			if seq != a.estimateSeq {
+				return
+			}
+			a.estimating, a.estimate = false, est
+			if err != nil {
+				a.estimate, a.estimateErr = nil, err.Error()
+			}
+		})
+	}()
+}
+
+func (a *app) stopEstimate() {
+	a.estimateSeq++
+	a.estimateKey, a.estimating = "", false
+	if a.cancelEstimate != nil {
+		a.cancelEstimate()
+		a.cancelEstimate = nil
+	}
+}
+
+func (a *app) runEstimate(ctx context.Context, cfg job.Config) (*event.EstimateEvent, error) {
+	mem, err := a.openMemory()
+	if err != nil {
+		return nil, err
+	}
+	defer mem.Close()
+	// Sem provedor: a estimativa só precisa de arquivos e memória, e não deve tocar a rede.
+	return job.NewJob(cfg, nil, mem, nil).Estimate(ctx)
+}
+
+func (a *app) start() {
+	if err := a.startJob(); err != nil {
+		a.errMsg = err.Error()
+	}
+}
+
+func (a *app) startJob() error {
+	if !a.hasGame() {
+		return errors.New(i18n.T("tui_no_game_detected", a.gamePath))
+	}
+	if a.job != nil && !a.finished {
+		return job.ErrJobAlreadyRunning
+	}
+	cfg := a.config()
+	if err := formats.ValidateOptions(cfg.ExtractorOptions); err != nil {
+		return err
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	var prov provider.Provider
+	if !cfg.MemoryOnly {
+		var err error
+		if prov, err = a.newProvider(session.ProviderParams{
+			ID: cfg.ProviderName, APIKey: strings.TrimSpace(a.apiKey), Model: strings.TrimSpace(a.ollamaModel),
+			Host: strings.TrimSpace(a.ollamaHost), Proxies: a.proxies,
+		}); err != nil {
+			return err
+		}
+	}
+	mem, err := a.openMemory()
+	if err != nil {
+		return err
+	}
+	a.stopEstimate()
+
+	bus := event.NewBus()
+	events := bus.SubscribeEvents(4096)
+	j := job.NewJob(cfg, bus, mem, prov)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	a.job, a.cancelRun, a.runDone = j, cancel, done
+	a.snapshot = j.Snapshot()
+	a.runErr, a.errMsg, a.phaseMsg, a.throttleMsg = nil, "", "", ""
+	a.finished, a.paused, a.canceling, a.askCancel = false, false, false, false
+	a.screen = screenRun
+
+	go a.watch(j, events)
+	go func() {
+		err := j.Run(ctx)
+		cancel()
+		bus.Close()
+		_ = mem.Close()
+		close(done)
+		a.post(func() { a.finishRun(j, err) })
+	}()
+	return nil
+}
+
+// watch leva o progresso à interface em intervalos fixos: jogos grandes emitem
+// milhares de eventos e cada atualização redesenha a janela.
+func (a *app) watch(j *job.Job, events <-chan event.Envelope) {
+	tick := time.NewTicker(progressInterval)
+	defer tick.Stop()
+	var phase, throttle string
+	dirty := false
+	for {
+		select {
+		case env, ok := <-events:
+			if !ok {
+				return
+			}
+			dirty = true
+			switch e := env.Data.(type) {
+			case event.PhaseChangedEvent:
+				phase = e.Message
+			case event.ProviderThrottledEvent:
+				throttle = e.Message
+			}
+		case <-tick.C:
+			if !dirty {
+				continue
+			}
+			dirty = false
+			snap, phase, throttle := j.Snapshot(), phase, throttle
+			a.post(func() {
+				if a.job == j && !a.finished {
+					a.snapshot, a.phaseMsg, a.throttleMsg = snap, phase, throttle
+				}
+			})
+		}
+	}
+}
+
+func (a *app) finishRun(j *job.Job, err error) {
+	if a.job != j {
+		return
+	}
+	a.snapshot, a.runErr = j.Snapshot(), err
+	a.finished, a.paused, a.canceling, a.askCancel = true, false, false, false
+}
+
+func (a *app) canPause() bool {
+	return !a.finished && !a.canceling && a.snapshot.Phase == event.PhaseTranslating
+}
+
+func (a *app) togglePause() {
+	if !a.canPause() {
+		return
+	}
+	if a.paused {
+		a.job.Resume()
+	} else {
+		a.job.Pause()
+	}
+	a.paused = !a.paused
+}
+
+func (a *app) cancelJob() {
+	if a.job == nil || a.finished {
+		return
+	}
+	a.canceling = true
+	a.cancelRun()
+}
+
+func (a *app) back() {
+	switch {
+	case a.screen == screenConfigure:
+		a.stopEstimate()
+		a.screen, a.errMsg = screenGame, ""
+	case a.screen == screenRun && a.finished:
+		a.screen, a.errMsg = screenConfigure, ""
+	}
+}
+
+func (a *app) newGame() {
+	a.stopEstimate()
+	a.screen, a.errMsg = screenGame, ""
+}
+
+// shutdown cancela o que estiver rodando e espera o job terminar, para não
+// encerrar o processo no meio da gravação dos arquivos do jogo.
+func (a *app) shutdown() {
+	a.stopEstimate()
+	if a.job != nil {
+		a.cancelRun()
+		<-a.runDone
+	}
+}

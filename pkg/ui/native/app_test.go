@@ -1,0 +1,254 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BGLuis/slime-rpg/pkg/event"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
+	"github.com/BGLuis/slime-rpg/pkg/memory"
+	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
+	"github.com/egoist/mygo/ui"
+)
+
+const mapJSON = `{"events":[null,{"id":1,"pages":[{"list":[` +
+	`{"code":401,"indent":0,"parameters":["こんにちは"]},` +
+	`{"code":0,"indent":0,"parameters":[]}]}]}]}`
+
+func writeGame(t *testing.T) (root, mapPath string) {
+	t.Helper()
+	root = filepath.Join(t.TempDir(), "Hero")
+	data := filepath.Join(root, "www", "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mapPath = filepath.Join(data, "Map001.json")
+	for path, content := range map[string]string{
+		mapPath:                            mapJSON,
+		filepath.Join(data, "System.json"): `{"gameTitle":"勇者の旅"}`,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, mapPath
+}
+
+type fakeProvider struct {
+	block   bool
+	entered chan struct{}
+	once    sync.Once
+
+	source, target string
+}
+
+func (f *fakeProvider) ID() string { return "google" }
+
+func (f *fakeProvider) TranslateBatch(ctx context.Context, texts []string, source, target string) ([]string, error) {
+	f.once.Do(func() {
+		f.source, f.target = source, target
+		close(f.entered)
+	})
+	if f.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	out := make([]string, len(texts))
+	for i, s := range texts {
+		out[i] = "PT[" + s + "]"
+	}
+	return out, nil
+}
+
+// harness faz o papel da thread principal: executa o que as goroutines postam
+// e redesenha, como Window.Update.
+type harness struct {
+	*ui.Tester
+	t     *testing.T
+	app   *app
+	posts chan func()
+	prov  *fakeProvider
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	i18n.Set(i18n.PT)
+	h := &harness{t: t, posts: make(chan func(), 1024), prov: &fakeProvider{entered: make(chan struct{})}}
+	dir := t.TempDir()
+	h.app = newApp(deps{
+		post:        func(fn func()) { h.posts <- fn },
+		pickFolder:  func() (string, error) { return "", nil },
+		openPath:    func(string) error { return nil },
+		newProvider: func(session.ProviderParams) (provider.Provider, error) { return h.prov, nil },
+		openMemory: func() (*memory.TranslationMemory, error) {
+			return memory.New(filepath.Join(dir, "memory.db"))
+		},
+	})
+	h.Tester = ui.NewTester(h.app.view, 1080, 720)
+	t.Cleanup(h.app.shutdown)
+	return h
+}
+
+func (h *harness) waitFor(what string, cond func() bool) {
+	h.t.Helper()
+	timeout := time.After(10 * time.Second)
+	for !cond() {
+		select {
+		case fn := <-h.posts:
+			fn()
+			h.Frame()
+		case <-timeout:
+			h.t.Fatalf("tempo esgotado esperando %s; textos: %q", what, h.Texts())
+		}
+	}
+}
+
+func (h *harness) click(text string) {
+	h.t.Helper()
+	if err := h.Click(text); err != nil {
+		h.t.Fatalf("clicar em %q: %v; textos: %q", text, err, h.Texts())
+	}
+}
+
+func (h *harness) configure(root string) {
+	h.t.Helper()
+	h.app.openGame(root)
+	h.waitFor("detecção", func() bool { return !h.app.detecting })
+	h.click(i18n.T("ui_use_game"))
+	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
+}
+
+// snapshot grava o quadro atual em SLIME_UI_SNAPSHOTS, para inspeção visual.
+func (h *harness) snapshot(name string) {
+	h.t.Helper()
+	dir := os.Getenv("SLIME_UI_SNAPSHOTS")
+	if dir == "" {
+		return
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, h.Image()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestTranslatesChosenGameToChosenLanguage(t *testing.T) {
+	h := newHarness(t)
+	root, mapPath := writeGame(t)
+
+	h.app.openGame(root)
+	h.waitFor("detecção", func() bool { return !h.app.detecting })
+	h.snapshot("1-jogo")
+	h.click(i18n.T("ui_use_game"))
+	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
+	if h.app.estimate.SegmentsTotal == 0 {
+		t.Fatal("a estimativa deveria contar os textos do jogo escolhido")
+	}
+	h.snapshot("2-configurar")
+
+	h.click(langLabel("pt"))
+	h.click(langLabel("es"))
+	if h.app.target != "es" {
+		t.Fatalf("idioma de destino = %q, quer es", h.app.target)
+	}
+
+	h.click(i18n.T("ui_btn_translate"))
+	h.waitFor("fim do job", func() bool { return h.app.finished })
+	if h.app.runErr != nil {
+		t.Fatal(h.app.runErr)
+	}
+	h.snapshot("3-resultado")
+	if h.prov.source != "ja" || h.prov.target != "es" {
+		t.Errorf("provedor recebeu %s → %s, quer ja → es", h.prov.source, h.prov.target)
+	}
+	got, err := os.ReadFile(mapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "PT[こんにちは]") {
+		t.Errorf("tradução não foi gravada no jogo: %s", got)
+	}
+	if !h.HasText(i18n.T("tui_result_ok")) || !h.HasText("Map001.json") && !h.HasText("www/data/Map001.json") {
+		t.Errorf("resultado incompleto na tela: %q", h.Texts())
+	}
+}
+
+func TestCancelAsksFirstAndLeavesGameUntouched(t *testing.T) {
+	h := newHarness(t)
+	h.prov.block = true
+	root, mapPath := writeGame(t)
+	h.configure(root)
+	h.click(i18n.T("ui_btn_translate"))
+	<-h.prov.entered
+	h.waitFor("fase de tradução", func() bool { return h.app.snapshot.Phase == event.PhaseTranslating })
+	h.snapshot("4-traduzindo")
+
+	h.click(i18n.T("ui_btn_pause"))
+	if !h.app.paused || !h.HasText(i18n.T("ui_btn_resume")) {
+		t.Error("pausar deveria oferecer retomar")
+	}
+	h.waitFor("aviso de pausa", func() bool { return h.HasText("Pausado pelo usuário") })
+	h.click(i18n.T("ui_btn_resume"))
+
+	h.click(i18n.T("ui_btn_cancel"))
+	if h.app.canceling {
+		t.Fatal("cancelou sem confirmação")
+	}
+	h.click(i18n.T("gui_cancel_yes"))
+	h.waitFor("cancelamento", func() bool { return h.app.finished })
+	if !errors.Is(h.app.runErr, context.Canceled) || !h.HasText(i18n.T("tui_run_canceled")) {
+		t.Errorf("erro = %v, textos = %q", h.app.runErr, h.Texts())
+	}
+	if got, _ := os.ReadFile(mapPath); string(got) != mapJSON {
+		t.Errorf("cancelar alterou o jogo: %s", got)
+	}
+}
+
+func TestProviderErrorIsShown(t *testing.T) {
+	h := newHarness(t)
+	root, _ := writeGame(t)
+	h.app.newProvider = func(session.ProviderParams) (provider.Provider, error) {
+		return nil, errors.New("sem chave")
+	}
+	h.configure(root)
+	h.click(i18n.T("ui_btn_translate"))
+	if h.app.screen != screenConfigure || !h.HasText("sem chave") {
+		t.Errorf("erro do provedor deveria aparecer em Configurar: %q", h.Texts())
+	}
+}
+
+func TestFolderWithoutGameCannotProceed(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.app.openGame(dir)
+	h.waitFor("detecção", func() bool { return !h.app.detecting })
+	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg == "" {
+		t.Errorf("pasta sem jogo não deveria avançar: %q", h.Texts())
+	}
+}
+
+func TestShutdownWaitsForRunningJob(t *testing.T) {
+	h := newHarness(t)
+	h.prov.block = true
+	root, _ := writeGame(t)
+	h.configure(root)
+	h.click(i18n.T("ui_btn_translate"))
+	<-h.prov.entered
+	h.app.shutdown()
+	select {
+	case <-h.app.runDone:
+	default:
+		t.Error("shutdown voltou com o job ainda rodando")
+	}
+}

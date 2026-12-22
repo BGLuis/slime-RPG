@@ -38,6 +38,7 @@ TRANSLATION OPTIONS:
   --tour             During --check, test map loading and common scenes
   --json             Emit events as JSON Lines for automation
   --tui / --gui      Force the terminal or desktop interface
+  --native           Native desktop GUI, no webview (experimental)
   --lang pt|en       Interface language for this run (or SLIME_LANG); 'slime lang en' saves the preference
   -h, --help         Show this message
 
@@ -319,4 +320,22 @@ EXAMPLES:
 	"tui_run_rate_limited":     "The provider rate-limited the requests (HTTP 429): enable proxies or use a VPN and run again.",
 	"tui_run_auth":             "The provider rejected the API key (HTTP 401/403).",
 	"tui_run_unavailable":      "The provider is unavailable: %s",
+	"gui_detecting":            "Looking for a game…",
+	"gui_open_sub":             "Choose the game folder or a CSV/JSON file.",
+	"gui_path_placeholder":     "Path to the folder or file",
+	"gui_open_path":            "Open",
+	"gui_open_fail":            "Could not open %s: %s",
+	"gui_back":                 "Back",
+	"gui_canceling":            "Canceling…",
+	"gui_cancel_no":            "Keep translating",
+	"gui_cancel_yes":           "Cancel translation",
+	"gui_result_counts":        "%d complete · %d partial · %d with errors",
+	"gui_open_backup":          "Open backup",
+	"gui_status_waiting":       "queued",
+	"gui_status_process":       "processing",
+	"gui_status_cached":        "from memory",
+	"gui_status_success":       "done",
+	"gui_status_partial":       "partial",
+	"gui_status_error":         "error",
+	"gui_status_ignore":        "skipped",
 }
