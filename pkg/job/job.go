@@ -811,6 +811,8 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 	}
 	var throttleOnce sync.Once
 	var uncachedTotal int
+	var pctx *pipeline.Context
+	var storeErr error
 	eng := engine.New(j.prov, engine.Options{
 		MemoryOnly:         j.cfg.MemoryOnly,
 		CanBypassRateLimit: bypass,
@@ -828,6 +830,12 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 			}
 			j.mu.Unlock()
 			j.publishProgress()
+		},
+		OnBatch: func(texts, translations []string) {
+			// O lote já foi pago ao provedor: cancelar o job não pode descartá-lo.
+			if err := pctx.StoreFinished(context.WithoutCancel(ctx), texts, translations); err != nil {
+				storeErr = err
+			}
 		},
 		OnRateLimited: func() {
 			throttleOnce.Do(func() {
@@ -853,7 +861,7 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 	if j.prov != nil {
 		engineID = j.prov.ID()
 	}
-	pctx := pipeline.NewContext(unique, j.cfg.SourceLang, j.cfg.TargetLang, engineID, nil, eng)
+	pctx = pipeline.NewContext(unique, j.cfg.SourceLang, j.cfg.TargetLang, engineID, nil, eng)
 	if j.mem != nil {
 		if j.cfg.SwitchEngine {
 			j.mem.SetPolicy(memory.Policy{SwitchEngine: true})
@@ -902,6 +910,9 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 		&pipeline.FixingStep{},
 	)
 	if err := rest.Execute(ctx, pctx); err != nil {
+		if storeErr != nil {
+			err = fmt.Errorf("%w; %w", err, storeErr)
+		}
 		return nil, nil, eng, err
 	}
 
@@ -909,6 +920,10 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 		j.setPhase(event.PhaseTranslating, "Salvando na Memória de Tradução...")
 	}
 	if err := pipeline.NewPipeline(&pipeline.CacheStoreStep{}).Execute(ctx, pctx); err != nil {
+		return nil, nil, eng, err
+	}
+	// Com os lotes já gravados, o passo acima pode terminar sem notar o cancelamento.
+	if err := ctx.Err(); err != nil {
 		return nil, nil, eng, err
 	}
 
