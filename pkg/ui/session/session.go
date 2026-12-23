@@ -78,7 +78,7 @@ func RunErrorText(err error) string {
 	case errors.Is(err, provider.ErrAuthFailed):
 		return i18n.T("tui_run_auth")
 	case errors.Is(err, provider.ErrUnavailable), errors.Is(err, provider.ErrCircuitBreakerOpen):
-		return i18n.T("tui_run_unavailable", err.Error())
+		return i18n.T("tui_run_failing")
 	}
 	return err.Error()
 }

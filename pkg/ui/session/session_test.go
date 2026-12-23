@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
+	"github.com/BGLuis/slime-rpg/pkg/provider"
 )
 
 type ollamaCall struct{ Model, System string }
@@ -110,6 +113,20 @@ func TestNewProviderGoogleHonorsProxyChoice(t *testing.T) {
 		}
 		if got := bypass.CanBypassRateLimit(); got != enabled {
 			t.Errorf("Proxies=%v: CanBypassRateLimit = %v", enabled, got)
+		}
+	}
+}
+
+// O circuito também abre com o servidor no ar, por exemplo um Ollama sem o modelo:
+// chamar o provedor de indisponível manda o usuário olhar o lugar errado.
+func TestRunErrorTextDoesNotCallAFailingProviderUnavailable(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	for l, unavailable := range map[i18n.Lang]string{i18n.PT: "indisponível", i18n.EN: "unavailable"} {
+		i18n.Set(l)
+		got := RunErrorText(provider.ErrCircuitBreakerOpen)
+		if strings.Contains(got, unavailable) || !strings.Contains(got, "Ollama") {
+			t.Errorf("%s: %q", l, got)
 		}
 	}
 }

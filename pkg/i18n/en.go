@@ -328,7 +328,7 @@ EXAMPLES:
 	"tui_run_canceled":         "Translation canceled: nothing was written to the game.",
 	"tui_run_rate_limited":     "The provider rate-limited the requests (HTTP 429): enable proxies or use a VPN and run again.",
 	"tui_run_auth":             "The provider rejected the API key (HTTP 401/403).",
-	"tui_run_unavailable":      "The provider is unavailable: %s",
+	"tui_run_failing":          "The provider keeps failing: check the service or the model (Ollama).",
 	"gui_detecting":            "Looking for a game…",
 	"gui_open_sub":             "Choose the game folder or a CSV/JSON file.",
 	"gui_path_placeholder":     "Path to the folder or file",

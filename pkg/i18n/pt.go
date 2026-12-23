@@ -328,7 +328,7 @@ EXEMPLOS:
 	"tui_run_canceled":         "Tradução cancelada: nada foi gravado no jogo.",
 	"tui_run_rate_limited":     "O provedor limitou as requisições (HTTP 429): ative os proxies ou use uma VPN e rode de novo.",
 	"tui_run_auth":             "O provedor recusou a chave de API (HTTP 401/403).",
-	"tui_run_unavailable":      "O provedor está indisponível: %s",
+	"tui_run_failing":          "O provedor falhou seguidamente: confira o serviço ou o modelo (Ollama).",
 	"gui_detecting":            "Procurando jogo…",
 	"gui_open_sub":             "Escolha a pasta do jogo ou um arquivo CSV/JSON.",
 	"gui_path_placeholder":     "Caminho da pasta ou do arquivo",
