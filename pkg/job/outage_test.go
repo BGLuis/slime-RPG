@@ -17,11 +17,12 @@ import (
 )
 
 // outageProvider envia um texto por vez e falha com os erros de fail, em ordem,
-// depois das primeiras healthy chamadas. O último erro se repete.
+// depois das primeiras healthy chamadas. O último erro se repete; nil é um sucesso.
 type outageProvider struct {
 	healthy     int
 	concurrency int
 	fail        []error
+	refused     string // se preenchido, só este texto falha
 
 	mu    sync.Mutex
 	calls int
@@ -39,8 +40,10 @@ func (p *outageProvider) TranslateBatch(_ context.Context, texts []string, _, _ 
 	call := p.calls
 	p.mu.Unlock()
 	time.Sleep(time.Second)
-	if failed := call - p.healthy; failed > 0 && len(p.fail) > 0 {
-		return nil, p.fail[min(failed, len(p.fail))-1]
+	if failed := call - p.healthy; failed > 0 && len(p.fail) > 0 && (p.refused == "" || p.refused == texts[0]) {
+		if err := p.fail[min(failed, len(p.fail))-1]; err != nil {
+			return nil, err
+		}
 	}
 	return []string{"PT[" + texts[0] + "]"}, nil
 }
@@ -124,5 +127,93 @@ func TestOutageWithRateLimitReportsRateLimit(t *testing.T) {
 	}
 	if !snap.RateLimited || snap.ExitCode != 1 {
 		t.Errorf("snapshot = %+v", snap)
+	}
+}
+
+type batchProvider interface {
+	provider.Provider
+	Capabilities() provider.Capabilities
+}
+
+type proxiedProvider struct{ batchProvider }
+
+func (proxiedProvider) CanBypassRateLimit() bool { return true }
+
+// Com os proxies ligados o 429 só derruba o job quando eles também falham. O erro
+// precisa citar o limite, e sem mandar ligar os proxies que já estão ligados.
+func TestOutageAfterRateLimitWithProxies(t *testing.T) {
+	limited, down := provider.ErrRateLimited, provider.ErrUnavailable
+	for _, tc := range []struct {
+		name string
+		prov *outageProvider
+		want error
+	}{
+		{"429 persistente", &outageProvider{concurrency: 1, fail: []error{limited}}, ErrProxiesLimited},
+		{"proxies caem depois do 429", &outageProvider{concurrency: 1, fail: []error{limited, down}}, ErrProxiesLimited},
+		{"429 superado antes da queda", &outageProvider{concurrency: 1, fail: []error{limited, nil, down}}, provider.ErrCircuitBreakerOpen},
+		// Os outros textos dão certo enquanto um esgota as tentativas: o arquivo dele
+		// fica parcial, mas o provedor está no ar.
+		{"429 em um só texto", &outageProvider{concurrency: 2, fail: []error{limited}, refused: "こんにちは"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := proxiedProvider{tc.prov}
+			snap, err := outageRun(t, baseConfig(writeGame(t)), prov)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("esperava %v, obteve %v", tc.want, err)
+			}
+			if limited := tc.want == ErrProxiesLimited; snap.RateLimited != limited || (snap.ExitCode == 1) != (tc.want != nil) {
+				t.Errorf("snapshot = %+v", snap)
+			}
+			if partial := slices.ContainsFunc(snap.Files, func(f FileProgress) bool { return f.Status == event.StatusPartial }); !partial {
+				t.Errorf("nenhum arquivo parcial: %+v", snap.Files)
+			}
+		})
+	}
+}
+
+// Um texto perdido por 429 no começo não explica uma queda bem depois: culpar o
+// limite mandaria o usuário esperar em vez de conferir o serviço.
+func TestOutageLongAfterRateLimitDoesNotBlameIt(t *testing.T) {
+	lines := interruptedLines(100)
+	game, _ := interruptedGame(t, lines)
+	refused := 0
+	answer := func(_ context.Context, call int, text string) (string, error) {
+		time.Sleep(time.Second)
+		switch {
+		case text == lines[0]:
+			refused++
+			return "", provider.ErrRateLimited
+		case call > 60:
+			return "", provider.ErrUnavailable
+		}
+		return "PT " + text, nil
+	}
+	snap, err := outageRun(t, baseConfig(game), proxiedProvider{&interruptedProvider{concurrency: 2, answer: answer}})
+	if refused != 5 {
+		t.Fatalf("o texto recusado deveria esgotar as 5 tentativas antes da queda, foram %d", refused)
+	}
+	if !errors.Is(err, provider.ErrCircuitBreakerOpen) || snap.RateLimited {
+		t.Errorf("err = %v, RateLimited = %v", err, snap.RateLimited)
+	}
+}
+
+// Quem abre o circuito pode ser outro lote, enquanto o que recebeu o 429 ainda espera
+// a vez de tentar de novo.
+func TestOutageOpenedByAnotherBatchStillNamesRateLimit(t *testing.T) {
+	lines := interruptedLines(2)
+	game, _ := interruptedGame(t, lines)
+	limited := false
+	answer := func(_ context.Context, _ int, text string) (string, error) {
+		if text == lines[0] && !limited {
+			limited = true
+			time.Sleep(5 * time.Second)
+			return "", provider.ErrRateLimited
+		}
+		time.Sleep(time.Second)
+		return "", provider.ErrUnavailable
+	}
+	snap, err := outageRun(t, baseConfig(game), proxiedProvider{&interruptedProvider{concurrency: 2, answer: answer}})
+	if !errors.Is(err, ErrProxiesLimited) || !snap.RateLimited {
+		t.Errorf("err = %v, RateLimited = %v", err, snap.RateLimited)
 	}
 }

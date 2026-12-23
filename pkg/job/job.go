@@ -32,6 +32,7 @@ var (
 	ErrSameLanguage      = errors.New("source and target languages must differ")
 	ErrNoProvider        = errors.New("a translation provider is required unless memory-only mode is enabled")
 	ErrRateLimited       = errors.New("provider rate limit reached: enable the proxy pool or use a VPN and run again")
+	ErrProxiesLimited    = errors.New("provider rate limit reached even with the proxy pool: wait or use a VPN and run again")
 	ErrReviewRejected    = errors.New("translation rejected during manual review: no files were written")
 	ErrCorrectionRefused = errors.New("the game format does not accept this text: keep codes such as %s and %d as in the original")
 	ErrEmptyCorrection   = errors.New("a correction cannot be empty")
@@ -567,13 +568,18 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		}
 	}
 
-	if eng.Stats().RateLimited {
+	stats := eng.Stats()
+	if stats.RateLimited || stats.ThrottledOutage {
 		j.mu.Lock()
 		j.rateLimited = true
 		j.mu.Unlock()
-		return ErrRateLimited
 	}
-	if eng.Stats().CircuitOpen {
+	switch {
+	case stats.RateLimited:
+		return ErrRateLimited
+	case stats.ThrottledOutage:
+		return ErrProxiesLimited
+	case stats.CircuitOpen:
 		return provider.ErrCircuitBreakerOpen
 	}
 	return nil

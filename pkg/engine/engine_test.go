@@ -246,6 +246,87 @@ func TestCountMismatchFallsBackPerItem(t *testing.T) {
 	}
 }
 
+// O fallback item a item segue as regras dos lotes: o 429 contornável é tentado de
+// novo.
+func TestPerItemFallbackRetriesRateLimit(t *testing.T) {
+	var limited atomic.Int32
+	p := &fakeProvider{
+		caps: provider.Capabilities{MaxChars: 5000, Concurrency: 1},
+		translate: func(texts []string) ([]string, error) {
+			switch {
+			case len(texts) > 1:
+				return []string{"merged"}, nil
+			case texts[0] == "a" && limited.Add(1) == 1:
+				return nil, provider.ErrRateLimited
+			}
+			return prefix(texts)
+		},
+	}
+	var notified atomic.Int32
+	e := newTestEngine(p, Options{
+		CanBypassRateLimit: func() bool { return true },
+		OnRateLimited:      func() { notified.Add(1) },
+	})
+
+	got, err := e.TranslateBatch(context.Background(), []string{"a", "b"}, "ja", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pt:a", "pt:b"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, esperava %q", got, want)
+	}
+	if s := e.Stats(); s.Failed != 0 || s.Throttled || notified.Load() != 1 {
+		t.Errorf("stats = %+v, avisos de 429 = %d", s, notified.Load())
+	}
+}
+
+// O texto que esgota as tentativas sem nenhum sucesso nesse meio-tempo abre o
+// circuito, como em qualquer lote: numa queda, insistir em cada um dos seguintes
+// levaria minutos.
+func TestPerItemFallbackStopsAtPersistentRateLimit(t *testing.T) {
+	p := &fakeProvider{
+		caps: provider.Capabilities{MaxChars: 5000, Concurrency: 1},
+		translate: func(texts []string) ([]string, error) {
+			switch {
+			case len(texts) > 1:
+				return []string{"merged"}, nil
+			case texts[0] == "b":
+				return nil, provider.ErrRateLimited
+			}
+			return prefix(texts)
+		},
+	}
+	e := newTestEngine(p, Options{CanBypassRateLimit: func() bool { return true }})
+
+	got, err := e.TranslateBatch(context.Background(), []string{"a", "b", "c"}, "ja", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pt:a", "b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, esperava %q", got, want)
+	}
+	if s := e.Stats(); s.Failed != 2 || !s.Throttled || !s.CircuitOpen || p.callCount() != 7 {
+		t.Errorf("stats = %+v, %d chamadas; esperava o lote, a e 5 tentativas de b", s, p.callCount())
+	}
+}
+
+// Um texto sozinho não tem como ser dividido: insistir nele não teria fim.
+func TestCountMismatchOnSingleTextKeepsOriginal(t *testing.T) {
+	p := &fakeProvider{
+		caps:      provider.Capabilities{MaxChars: 5000, Concurrency: 1},
+		translate: func([]string) ([]string, error) { return []string{"x", "y"}, nil },
+	}
+	e := newTestEngine(p, Options{})
+
+	got, err := e.TranslateBatch(context.Background(), []string{"a", "b", "c"}, "ja", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"a", "b", "c"}) || e.Stats().Failed != 3 || p.callCount() != 4 {
+		t.Errorf("got %q, stats = %+v, %d chamadas", got, e.Stats(), p.callCount())
+	}
+}
+
 func TestMemoryOnlyNeverCallsProvider(t *testing.T) {
 	p := &fakeProvider{caps: provider.DefaultCapabilities, translate: prefix}
 	e := newTestEngine(p, Options{MemoryOnly: true})

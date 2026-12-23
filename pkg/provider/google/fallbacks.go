@@ -91,7 +91,13 @@ func (g *GoogleTranslator) translateRaw(ctx context.Context, text, srcLang, tgtL
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return "", joinFallbackErrors(append(errs, err))
+	errs = append(errs, err)
+	// Com o IP direto em cooldown as requisições vão pelos proxies, se houver algum, e
+	// a falha deles esconderia que a causa ainda é o 429.
+	if g.proxyManager.DirectBlocked() {
+		errs = append(errs, provider.ErrRateLimited)
+	}
+	return "", joinFallbackErrors(errs)
 }
 
 // joinFallbackErrors escolhe o erro que o engine deve ver: rate limit e falha de
