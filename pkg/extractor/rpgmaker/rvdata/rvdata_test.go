@@ -137,7 +137,7 @@ func TestRVDataExtractor_ExtractAndInject(t *testing.T) {
 		ClassName: "RPG::Map",
 		Attributes: map[string]any{
 			"@display_name": "Vila Inicial",
-			"@events":       map[any]any{int64(1): event},
+			"@events":       &RubyHash{Pairs: []RubyPair{{int64(1), event}}},
 		},
 	}
 
@@ -207,8 +207,8 @@ func TestRVDataExtractor_ExtractAndInject(t *testing.T) {
 		t.Errorf("display_name not translated: %v", reloadedMap.Attributes["@display_name"])
 	}
 
-	eventsMap := reloadedMap.Attributes["@events"].(map[any]any)
-	reloadedEv := eventsMap[int64(1)].(*RubyObject)
+	eventsMap := reloadedMap.Attributes["@events"].(*RubyHash)
+	reloadedEv := eventsMap.Pairs[0].Value.(*RubyObject)
 	pages := reloadedEv.Attributes["@pages"].([]any)
 	cmds := pages[0].(*RubyObject).Attributes["@list"].([]any)
 
@@ -352,7 +352,7 @@ func TestDatabaseFilesExtractPlayerFacingFields(t *testing.T) {
 	}
 
 	mapInfo := &RubyObject{ClassName: "RPG::MapInfo", Attributes: map[string]any{"@name": "Castle Map", "@parent_id": int64(0)}}
-	if _, srcs := translate(t, "MapInfos.rvdata2", marshal(t, map[any]any{int64(1): mapInfo}), upper); !slices.Equal(srcs, []string{"Castle Map"}) {
+	if _, srcs := translate(t, "MapInfos.rvdata2", marshal(t, &RubyHash{Pairs: []RubyPair{{int64(1), mapInfo}}}), upper); !slices.Equal(srcs, []string{"Castle Map"}) {
 		t.Errorf("MapInfos: extraiu %q", srcs)
 	}
 }
@@ -403,7 +403,7 @@ func TestMapTablePreservedAndExtractionOrderIsStable(t *testing.T) {
 		ev := &RubyObject{ClassName: "RPG::Event", Attributes: map[string]any{"@name": "EV001", "@pages": []any{
 			&RubyObject{ClassName: "RPG::Event::Page", Attributes: map[string]any{"@list": []any{command(401, "A"), command(401, "B"), command(102, []any{"C", "D"}, int64(1))}}},
 		}}}
-		return marshal(t, &RubyObject{ClassName: "RPG::Map", Attributes: map[string]any{"@display_name": "Town", "@data": table, "@events": map[any]any{int64(2): ev, int64(1): ev}}})
+		return marshal(t, &RubyObject{ClassName: "RPG::Map", Attributes: map[string]any{"@display_name": "Town", "@data": table, "@events": &RubyHash{Pairs: []RubyPair{{int64(2), ev}, {int64(1), ev}}}}})
 	}
 
 	out, first := translate(t, "Map001.rvdata2", build(), upper)

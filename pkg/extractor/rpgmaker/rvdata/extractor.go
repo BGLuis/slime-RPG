@@ -156,14 +156,11 @@ func visit(node any, path string, fn func(slot)) {
 		for idx, elem := range v {
 			visit(elem, fmt.Sprintf("%s/%d", path, idx), fn)
 		}
-	case map[any]any:
-		keys := make([]any, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i]) < fmt.Sprint(keys[j]) })
-		for _, k := range keys {
-			visit(v[k], fmt.Sprintf("%s/%v", path, keyLabel(k)), fn)
+	case *RubyHash:
+		pairs := slices.Clone(v.Pairs)
+		sort.Slice(pairs, func(i, j int) bool { return fmt.Sprint(pairs[i].Key) < fmt.Sprint(pairs[j].Key) })
+		for _, p := range pairs {
+			visit(p.Value, fmt.Sprintf("%s/%v", path, keyLabel(p.Key)), fn)
 		}
 	}
 }
@@ -302,7 +299,7 @@ func emit(fn func(slot), id, text string, spans []rpgtext.Span, kind model.Segme
 // ivars de encoding (strings do RPG Maker XP não têm :E e não podem ganhá-lo).
 func withText(orig any, text string) any {
 	if rs, ok := orig.(*RubyString); ok {
-		return &RubyString{Value: text, Attributes: rs.Attributes}
+		return &RubyString{Value: text, Attributes: rs.Attributes, attrOrder: rs.attrOrder}
 	}
 	return text
 }

@@ -168,8 +168,8 @@ func TestShallowFileWithManyValuesIsNotTooDeep(t *testing.T) {
 // trazer o conteúdo dele: perdê-lo aqui apagaria dados do jogo na regravação.
 func TestSharedObjectsKeepTheirContentAfterTranslation(t *testing.T) {
 	array := []any{int64(1), int64(2), int64(3)}
-	hash := map[any]any{int64(7): "valor"}
-	str := &RubyString{Value: "abc", RawBytes: []byte("abc"), Attributes: map[string]any{"encoding": int64(1)}}
+	hash := &RubyHash{Pairs: []RubyPair{{int64(7), "valor"}}}
+	str := &RubyString{Value: "abc", RawBytes: []byte("abc"), Attributes: map[string]any{"encoding": int64(1)}, attrOrder: []string{"encoding"}}
 	item := &RubyObject{ClassName: "RPG::Item", Attributes: map[string]any{"@name": "Potion"}}
 	data := marshal(t, []any{item, array, array, hash, hash, str, str, item})
 	if links := bytes.Count(data, []byte{TypeLink}); links < 4 {
