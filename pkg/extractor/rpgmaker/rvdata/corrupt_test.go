@@ -245,3 +245,15 @@ func TestLinksFollowTheRubyObjectTable(t *testing.T) {
 		}
 	}
 }
+
+// O nome de um atributo é sempre um símbolo no formato, como o Ruby exige ao ler.
+func TestAttributeNameThatIsNotASymbolIsAnError(t *testing.T) {
+	for name, body := range map[string]string{
+		"objeto": "o:\x08Foo\x06\"\x07@a0",
+		"string": "I\"\x06x\x06\"\x07@a0",
+	} {
+		if err := extractMarshal(body); !errors.Is(err, ErrUnsupportedToken) {
+			t.Errorf("%s: %v, esperava ErrUnsupportedToken", name, err)
+		}
+	}
+}

@@ -199,19 +199,13 @@ func (r *Reader) Read() (any, error) {
 		attrs := make(map[string]any)
 		var order []string
 		for range attrCount {
-			k, err := r.Read()
+			keyName, err := r.readName()
 			if err != nil {
 				return nil, err
 			}
 			v, err := r.Read()
 			if err != nil {
 				return nil, err
-			}
-			var keyName string
-			if sym, ok := k.(RubySymbol); ok {
-				keyName = sym.Name
-			} else {
-				keyName = fmt.Sprint(k)
 			}
 			if _, seen := attrs[keyName]; !seen {
 				order = append(order, keyName)
@@ -303,7 +297,7 @@ func (r *Reader) Read() (any, error) {
 		objIdx := len(r.objects)
 		r.objects = append(r.objects, ro)
 		r.open[objIdx] = true
-		className, err := r.readClassName()
+		className, err := r.readName()
 		if err != nil {
 			return nil, err
 		}
@@ -314,19 +308,13 @@ func (r *Reader) Read() (any, error) {
 			return nil, err
 		}
 		for range attrCount {
-			k, err := r.Read()
+			keyName, err := r.readName()
 			if err != nil {
 				return nil, err
 			}
 			v, err := r.Read()
 			if err != nil {
 				return nil, err
-			}
-			var keyName string
-			if sym, ok := k.(RubySymbol); ok {
-				keyName = sym.Name
-			} else {
-				keyName = fmt.Sprint(k)
 			}
 			if _, seen := ro.Attributes[keyName]; !seen {
 				ro.attrOrder = append(ro.attrOrder, keyName)
@@ -336,7 +324,7 @@ func (r *Reader) Read() (any, error) {
 		delete(r.open, objIdx)
 		return ro, nil
 	case TypeUserDef:
-		className, err := r.readClassName()
+		className, err := r.readName()
 		if err != nil {
 			return nil, err
 		}
@@ -367,15 +355,15 @@ func (r *Reader) Read() (any, error) {
 	}
 }
 
-// readClassName lê o nome da classe, que no formato é sempre um símbolo.
-func (r *Reader) readClassName() (string, error) {
+// readName lê o nome de uma classe ou de um atributo, que no formato é sempre um símbolo.
+func (r *Reader) readName() (string, error) {
 	val, err := r.Read()
 	if err != nil {
 		return "", err
 	}
 	sym, ok := val.(RubySymbol)
 	if !ok {
-		return "", fmt.Errorf("%w: class name is a %T", ErrUnsupportedToken, val)
+		return "", fmt.Errorf("%w: name is a %T", ErrUnsupportedToken, val)
 	}
 	return sym.Name, nil
 }
