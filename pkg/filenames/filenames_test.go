@@ -2,8 +2,10 @@ package filenames
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -120,5 +122,33 @@ func TestMissingAndEmptyInput(t *testing.T) {
 	res, err := Process(context.Background(), dictTranslator{}, t.TempDir(), t.TempDir(), Options{})
 	if err != nil || res.TotalFiles != 0 {
 		t.Errorf("pasta vazia: %+v %v", res, err)
+	}
+}
+
+type failingTranslator struct{}
+
+func (failingTranslator) TranslateBatch(context.Context, []string, string, string) ([]string, error) {
+	return []string{"would-change"}, errors.New("provider failure")
+}
+
+func TestFailedTranslationWritesNothingAndIsNotCounted(t *testing.T) {
+	in, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
+	original := filepath.Join(in, "original.txt")
+	write(t, original, "original content")
+	var logs []string
+	res, err := Process(context.Background(), failingTranslator{}, in, out, Options{
+		Log: func(msg string) { logs = append(logs, msg) },
+	})
+	if !errors.Is(err, ErrTranslationFailed) || res.TotalFiles != 1 || res.TranslatedCount != 0 || len(res.FilesMap) != 0 {
+		t.Fatalf("result = %+v, error = %v", res, err)
+	}
+	if strings.Contains(strings.Join(logs, "\n"), "Arquivos traduzidos:") {
+		t.Errorf("successful summary after translation failure: %v", logs)
+	}
+	if got := read(t, original); got != "original content" {
+		t.Errorf("original content changed: %q", got)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("output directory was created or unreadable: %v", err)
 	}
 }
