@@ -220,12 +220,6 @@ func (r *Reader) Read() (any, error) {
 		if rs, ok := val.(*RubyString); ok {
 			rs.Attributes = attrs
 			rs.attrOrder = order
-			if len(attrs) == 1 && attrs["E"] == true {
-				if !isLink {
-					r.objects[objIdx] = rs.Value
-				}
-				return rs.Value, nil
-			}
 			return rs, nil
 		}
 		if ro, ok := val.(*RubyObject); ok {
@@ -283,11 +277,15 @@ func (r *Reader) Read() (any, error) {
 			case []any, *RubyHash:
 				return nil, fmt.Errorf("%w: %T", ErrInvalidHashKey, k)
 			}
-			if i, seen := index[k]; seen {
+			id := k
+			if rs, ok := k.(*RubyString); ok && len(rs.Attributes) == 1 && rs.Attributes["E"] == true {
+				id = rs.Value
+			}
+			if i, seen := index[id]; seen {
 				h.Pairs[i].Value = v
 				continue
 			}
-			index[k] = len(h.Pairs)
+			index[id] = len(h.Pairs)
 			h.Pairs = append(h.Pairs, RubyPair{Key: k, Value: v})
 		}
 		delete(r.open, objIdx)
@@ -517,9 +515,9 @@ func (w *Writer) Write(v any) error {
 		return w.writeSymbol(val.Name)
 	case string:
 		// String Go nativa é gravada como TYPE_IVAR + TYPE_STRING com :E => true (UTF-8).
-		// Strings iguais continuam objetos distintos: o Reader converte toda string
-		// UTF-8 em string Go, e ligá-las por valor faria o Ruby compartilhar (e
-		// mutar em conjunto) strings que eram independentes no arquivo original.
+		// Strings iguais são objetos distintos: ligá-las por valor faria o Ruby
+		// compartilhar (e mutar em conjunto) strings independentes. A string que o
+		// arquivo compartilha é um *RubyString.
 		w.objects = append(w.objects, val)
 
 		w.buf.WriteByte(TypeIVAR)

@@ -159,7 +159,7 @@ func TestCountsThatExactlyFillTheFileAreAccepted(t *testing.T) {
 
 func TestShallowFileWithManyValuesIsNotTooDeep(t *testing.T) {
 	list := make([]any, 5*maxDepth)
-	if got := unmarshal(t, marshal(t, []any{list, "fim"})).([]any); len(got[0].([]any)) != len(list) || got[1] != "fim" {
+	if got := unmarshal(t, marshal(t, []any{list, "fim"})).([]any); len(got[0].([]any)) != len(list) || textOf(got[1]) != "fim" {
 		t.Errorf("a lista voltou com %d valores", len(got[0].([]any)))
 	}
 }
@@ -168,7 +168,7 @@ func TestShallowFileWithManyValuesIsNotTooDeep(t *testing.T) {
 // trazer o conteúdo dele: perdê-lo aqui apagaria dados do jogo na regravação.
 func TestSharedObjectsKeepTheirContentAfterTranslation(t *testing.T) {
 	array := []any{int64(1), int64(2), int64(3)}
-	hash := &RubyHash{Pairs: []RubyPair{{int64(7), "valor"}}}
+	hash := &RubyHash{Pairs: []RubyPair{{int64(7), int64(8)}}}
 	str := &RubyString{Value: "abc", RawBytes: []byte("abc"), Attributes: map[string]any{"encoding": int64(1)}, attrOrder: []string{"encoding"}}
 	item := &RubyObject{ClassName: "RPG::Item", Attributes: map[string]any{"@name": "Potion"}}
 	data := marshal(t, []any{item, array, array, hash, hash, str, str, item})
@@ -183,7 +183,7 @@ func TestSharedObjectsKeepTheirContentAfterTranslation(t *testing.T) {
 			t.Errorf("posição %d: %+v, esperava %+v", i+1, got[i+1], want)
 		}
 	}
-	if name := got[7].(*RubyObject).Attributes["@name"]; got[0] != got[7] || name != "TR:Potion" {
+	if name := got[7].(*RubyObject).Attributes["@name"]; got[0] != got[7] || textOf(name) != "TR:Potion" {
 		t.Errorf("o item compartilhado voltou com o nome %v", name)
 	}
 }
@@ -206,7 +206,7 @@ func TestLinksFollowTheRubyObjectTable(t *testing.T) {
 			t.Errorf("%s: textos %q", name, srcs)
 		}
 		got := unmarshal(t, out).([]any)
-		if last := got[len(got)-1].(*RubyObject); last.Attributes["@name"] != "TR:Potion" {
+		if last := got[len(got)-1].(*RubyObject); textOf(last.Attributes["@name"]) != "TR:Potion" {
 			t.Errorf("%s: o nome voltou como %v", name, last.Attributes["@name"])
 		}
 		if ud, ok := got[len(got)-2].(*RubyUserDef); !ok || got[0] != any(ud) {

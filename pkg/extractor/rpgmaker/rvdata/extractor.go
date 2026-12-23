@@ -46,11 +46,11 @@ var allStringAttributeClasses = []string{"RPG::System::Terms", "RPG::System::Wor
 type slot struct {
 	id   string
 	loc  string
-	text string
+	orig *RubyString
 	sp   rpgtext.Span
 	kind model.SegmentKind
 	ctx  map[string]any
-	set  func(full string)
+	set  func(full *RubyString)
 }
 
 // Extract extrai diálogos, escolhas e termos dos objetos Ruby Marshal.
@@ -95,8 +95,8 @@ func (e *Extractor) Inject(filePath string, originalData []byte, segments []*mod
 	}
 
 	type pending struct {
-		text  string
-		set   func(string)
+		orig  *RubyString
+		set   func(*RubyString)
 		edits []slot
 	}
 	byLoc := make(map[string]*pending)
@@ -107,21 +107,32 @@ func (e *Extractor) Inject(filePath string, originalData []byte, segments []*mod
 		}
 		p, ok := byLoc[s.loc]
 		if !ok {
-			p = &pending{text: s.text, set: s.set}
+			p = &pending{orig: s.orig, set: s.set}
 			byLoc[s.loc] = p
 			order = append(order, s.loc)
 		}
 		p.edits = append(p.edits, s)
 	})
+	// Uma string compartilhada tem um segmento por lugar em que aparece. Com a mesma
+	// tradução em todos, ela continua sendo um objeto só.
+	type translation struct {
+		orig *RubyString
+		text string
+	}
+	translated := make(map[translation]*RubyString)
 	for _, loc := range order {
 		p := byLoc[loc]
 		sort.Slice(p.edits, func(i, j int) bool { return p.edits[i].sp.Start > p.edits[j].sp.Start })
-		text := p.text
+		text := p.orig.Value
 		for _, ed := range p.edits {
 			tr := trMap[fmt.Sprintf("%s#%s", base, ed.id)]
 			text = text[:ed.sp.Start] + ed.sp.Encode(tr) + text[ed.sp.End:]
 		}
-		p.set(text)
+		key := translation{p.orig, text}
+		if translated[key] == nil {
+			translated[key] = withText(p.orig, text)
+		}
+		p.set(translated[key])
 	}
 
 	writer := NewWriter()
@@ -157,19 +168,31 @@ func visit(node any, path string, fn func(slot)) {
 			visit(elem, fmt.Sprintf("%s/%d", path, idx), fn)
 		}
 	case *RubyHash:
-		pairs := slices.Clone(v.Pairs)
-		sort.Slice(pairs, func(i, j int) bool { return fmt.Sprint(pairs[i].Key) < fmt.Sprint(pairs[j].Key) })
-		for _, p := range pairs {
-			visit(p.Value, fmt.Sprintf("%s/%v", path, keyLabel(p.Key)), fn)
+		type entry struct {
+			label string
+			value any
+		}
+		entries := make([]entry, len(v.Pairs))
+		for i, p := range v.Pairs {
+			entries[i] = entry{keyLabel(p.Key, i), p.Value}
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].label < entries[j].label })
+		for _, e := range entries {
+			visit(e.value, path+"/"+e.label, fn)
 		}
 	}
 }
 
-func keyLabel(k any) any {
-	if rs, ok := k.(*RubyString); ok {
-		return rs.Value
+// keyLabel identifica a chave no ID do segmento. Um objeto é identificado pela
+// posição: formatado, ele traria endereços de memória, que mudam a cada leitura.
+func keyLabel(k any, pos int) string {
+	switch v := k.(type) {
+	case *RubyString:
+		return v.Value
+	case *RubyObject:
+		return fmt.Sprintf("#%d", pos)
 	}
-	return k
+	return fmt.Sprint(k)
 }
 
 func visitObject(obj *RubyObject, path string, fn func(slot)) {
@@ -215,9 +238,9 @@ func visitObject(obj *RubyObject, path string, fn func(slot)) {
 			}
 			continue
 		}
-		if text, ok := stringVal(val); ok {
-			emit(fn, fmt.Sprintf("%s/%s", path, attr), text, spansOf(text), kind, ctx,
-				func(tr string) { obj.Attributes[attr] = withText(val, tr) })
+		if rs, ok := val.(*RubyString); ok {
+			emit(fn, fmt.Sprintf("%s/%s", path, attr), rs, spansOf(rs.Value), kind, ctx,
+				func(tr *RubyString) { obj.Attributes[attr] = tr })
 		}
 	}
 }
@@ -277,39 +300,32 @@ func visitCommand(cmd *RubyObject, path string, fn func(slot)) {
 
 // listSlots emite os trechos da string list[idx].
 func listSlots(list []any, idx int, id string, kind model.SegmentKind, ctx func() map[string]any, spans func(string) []rpgtext.Span, fn func(slot)) {
-	text, ok := stringVal(list[idx])
+	rs, ok := list[idx].(*RubyString)
 	if !ok {
 		return
 	}
-	orig := list[idx]
-	emit(fn, id, text, spans(text), kind, ctx, func(tr string) { list[idx] = withText(orig, tr) })
+	emit(fn, id, rs, spans(rs.Value), kind, ctx, func(tr *RubyString) { list[idx] = tr })
 }
 
-func emit(fn func(slot), id, text string, spans []rpgtext.Span, kind model.SegmentKind, ctx func() map[string]any, set func(string)) {
+func emit(fn func(slot), id string, orig *RubyString, spans []rpgtext.Span, kind model.SegmentKind, ctx func() map[string]any, set func(*RubyString)) {
 	for i, sp := range spans {
 		sid := id
 		if len(spans) > 1 {
 			sid = fmt.Sprintf("%s/%d", id, i)
 		}
-		fn(slot{id: sid, loc: id, text: text, sp: sp, kind: kind, ctx: ctx(), set: set})
+		fn(slot{id: sid, loc: id, orig: orig, sp: sp, kind: kind, ctx: ctx(), set: set})
 	}
 }
 
-// withText devolve a tradução no mesmo tipo da string original, preservando os
-// ivars de encoding (strings do RPG Maker XP não têm :E e não podem ganhá-lo).
-func withText(orig any, text string) any {
-	if rs, ok := orig.(*RubyString); ok {
-		return &RubyString{Value: text, Attributes: rs.Attributes, attrOrder: rs.attrOrder}
-	}
-	return text
+// withText devolve a tradução com os ivars de encoding da string original (strings
+// do RPG Maker XP não têm :E e não podem ganhá-lo).
+func withText(orig *RubyString, text string) *RubyString {
+	return &RubyString{Value: text, Attributes: orig.Attributes, attrOrder: orig.attrOrder}
 }
 
 func stringVal(v any) (string, bool) {
-	switch s := v.(type) {
-	case string:
-		return s, true
-	case *RubyString:
-		return s.Value, true
+	if rs, ok := v.(*RubyString); ok {
+		return rs.Value, true
 	}
 	return "", false
 }

@@ -47,7 +47,7 @@ func TestMarshal_PrimitivesAndLinks(t *testing.T) {
 		t.Fatalf("expected array of 4 elements, got %T: %v", unmarshaled, unmarshaled)
 	}
 
-	if arr[0] != "primeira_string" || arr[1] != "segunda_string" {
+	if textOf(arr[0]) != "primeira_string" || textOf(arr[1]) != "segunda_string" {
 		t.Errorf("strings did not match: %v, %v", arr[0], arr[1])
 	}
 
@@ -203,7 +203,7 @@ func TestRVDataExtractor_ExtractAndInject(t *testing.T) {
 		t.Fatalf("unexpected reloaded map: %T", reloaded)
 	}
 
-	if reloadedMap.Attributes["@display_name"] != "Starting Village" {
+	if textOf(reloadedMap.Attributes["@display_name"]) != "Starting Village" {
 		t.Errorf("display_name not translated: %v", reloadedMap.Attributes["@display_name"])
 	}
 
@@ -213,13 +213,13 @@ func TestRVDataExtractor_ExtractAndInject(t *testing.T) {
 	cmds := pages[0].(*RubyObject).Attributes["@list"].([]any)
 
 	textCmd := cmds[0].(*RubyObject)
-	if textCmd.Attributes["@parameters"].([]any)[0] != "Hello RPG Maker adventurer!" {
+	if textOf(textCmd.Attributes["@parameters"].([]any)[0]) != "Hello RPG Maker adventurer!" {
 		t.Errorf("text command not translated: %v", textCmd.Attributes["@parameters"])
 	}
 
 	choicesCmd := cmds[1].(*RubyObject)
 	choicesList := choicesCmd.Attributes["@parameters"].([]any)[0].([]any)
-	if choicesList[0] != "Fight" || choicesList[1] != "Flee" {
+	if textOf(choicesList[0]) != "Fight" || textOf(choicesList[1]) != "Flee" {
 		t.Errorf("choices not translated: %v", choicesList)
 	}
 }
@@ -244,6 +244,11 @@ func unmarshal(t *testing.T, data []byte) any {
 		t.Fatalf("Read: %v", err)
 	}
 	return v
+}
+
+func textOf(v any) string {
+	text, _ := stringVal(v)
+	return text
 }
 
 func command(code int64, params ...any) *RubyObject {
@@ -312,7 +317,7 @@ func TestSharedMoveCommandsSurviveTranslation(t *testing.T) {
 		reloaded[3].(*RubyObject).Attributes["@parameters"].([]any)[0] != gotRoute[1] {
 		t.Error("comandos 505 devem continuar apontando para os mesmos RPG::MoveCommand da rota")
 	}
-	if reloaded[0].(*RubyObject).Attributes["@parameters"].([]any)[0] != "TR:Hello" {
+	if textOf(reloaded[0].(*RubyObject).Attributes["@parameters"].([]any)[0]) != "TR:Hello" {
 		t.Errorf("texto não traduzido: %v", reloaded[0].(*RubyObject).Attributes["@parameters"])
 	}
 }
@@ -347,7 +352,7 @@ func TestDatabaseFilesExtractPlayerFacingFields(t *testing.T) {
 		t.Errorf("Actors: extraiu %q, esperava %q", srcs, want)
 	}
 	saved := unmarshal(t, out).([]any)[1].(*RubyObject).Attributes
-	if saved["@nickname"] != "TR:The Brave" || saved["@character_name"] != "Actor1" {
+	if textOf(saved["@nickname"]) != "TR:The Brave" || textOf(saved["@character_name"]) != "Actor1" {
 		t.Errorf("Actors após injeção: %v", saved)
 	}
 
@@ -377,7 +382,7 @@ func TestSystemExtractsTitleCurrencyListsAndTerms(t *testing.T) {
 		}
 	}
 	reloaded := unmarshal(t, out).(*RubyObject)
-	if reloaded.Attributes["@terms"].(*RubyObject).Attributes["@basic"].([]any)[0] != "TR:Level" {
+	if textOf(reloaded.Attributes["@terms"].(*RubyObject).Attributes["@basic"].([]any)[0]) != "TR:Level" {
 		t.Errorf("termo não injetado: %v", reloaded.Attributes["@terms"])
 	}
 }
