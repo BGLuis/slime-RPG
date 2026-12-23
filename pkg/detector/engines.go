@@ -89,7 +89,7 @@ func detectRPGMakerMVMZ(res DetectionResult) *DetectionResult {
 				res.Engine = EngineRPGMakerMV
 			}
 			res.FileCount = countFiles(dir, ".json")
-			res.ProbableLang, res.LangDetectionConfidence = sampleLanguage(dir, ".json")
+			res.ProbableLang, res.LangDetectionConfidence = sampleRPGMakerLanguage(dir)
 			res.Description = string(res.Engine) + " · dados em " + filepath.Base(dir)
 			return &res
 		}

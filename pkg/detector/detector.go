@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	rpgmaker "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
 )
 
 var (
@@ -180,30 +183,58 @@ func countFiles(dir, ext string) int {
 	return count
 }
 
-func sampleLanguage(dir, ext string) (string, int) {
+// Limites, em bytes, da amostra usada para descobrir o idioma.
+const (
+	maxLanguageSample = 64 << 10
+	// Um só arquivo com muito texto sem traduzir não pode decidir pelo jogo inteiro.
+	maxLanguageSamplePerFile = maxLanguageSample / 8
+	// Jogos com mapas grandes e pouco texto levariam segundos para ser lidos inteiros.
+	maxLanguageRead = 8 << 20
+)
+
+// sampleRPGMakerLanguage descobre o idioma pelos textos que o extrator traduziria.
+// O JSON cru não serve: patches de tradução deixam o idioma original em notas,
+// nomes de evento e campos extras que o jogo não mostra.
+func sampleRPGMakerLanguage(dir string) (string, int) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "en", 50
 	}
 
+	extractor := rpgmaker.NewMVExtractor()
 	var sample strings.Builder
-	readFiles := 0
+	read := 0
 	for _, e := range entries {
-		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ext) {
-			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-			if err != nil {
-				continue
-			}
-			if len(data) > 5000 {
-				data = data[:5000]
-			}
-			sample.Write(data)
-			readFiles++
-			han, kana, hangul, _ := countScripts(sample.String())
-			if kana >= 5 || hangul >= 5 || (han >= 50 && kana == 0) || readFiles >= 8 {
+		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".json") || !extractor.CanHandle(e.Name()) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		segments, err := extractor.Extract(e.Name(), data)
+		if err != nil {
+			continue
+		}
+		read += len(data)
+		fileLimit := sample.Len() + maxLanguageSamplePerFile
+		for _, s := range segments {
+			if sample.Len() >= fileLimit {
 				break
 			}
+			sample.WriteString(rpgtext.StripNestedControlCodes(s.Source()))
+			sample.WriteByte('\n')
 		}
+		if sample.Len() >= maxLanguageSample || (read >= maxLanguageRead && sample.Len() > 0) {
+			break
+		}
+	}
+
+	// Um jogo já traduzido ainda traz textos soltos no idioma original. O peso 3
+	// compensa as palavras em alfabeto latino, que usam mais letras.
+	han, kana, hangul, latin := countScripts(sample.String())
+	if latin > 3*(han+kana+hangul) {
+		return "en", 80
 	}
 	return languageOf(sample.String())
 }

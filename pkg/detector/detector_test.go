@@ -3,8 +3,10 @@ package detector
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
@@ -371,5 +373,39 @@ func TestDetect_DistinguishesChineseJapaneseKoreanAndEnglish(t *testing.T) {
 	})
 	if res, err := Detect(enRoot); err != nil || res.ProbableLang != "en" {
 		t.Errorf("esperava en para jogo inglês, got lang=%q err=%v", res.ProbableLang, err)
+	}
+
+	// Patches de tradução deixam o japonês em campos que o jogo não mostra
+	// (_original, note, nomes de evento) e um ou outro texto visível sem traduzir.
+	enPatched := makeMZ(map[string]string{
+		"Actors.json": `[null,{"id":1,"name":"Yuzuki","note":"主人公のメモです。ここは表示されません。"}]`,
+		"CommonEvents.json": `[null,{"name":"デバッグ部屋のイベント","list":[
+			{"code":401,"parameters":["Are you going to sleep now?"],"_original":"今日はもう寝る？"},
+			{"code":401,"parameters":["The ceiling... this is my room, so I must have woken up."],"_original":"天井……わたしの、部屋。"},
+			{"code":401,"parameters":["そうだね"]}]}]`,
+	})
+	if res, err := Detect(enPatched); err != nil || res.ProbableLang != "en" {
+		t.Errorf("esperava en para jogo com patch em inglês, got lang=%q err=%v", res.ProbableLang, err)
+	}
+
+	// Um arquivo cheio de texto sem traduzir não decide sozinho o idioma do jogo.
+	enWithLeftoverFile := map[string]string{
+		"CommonEvents.json": `[null,{"list":[{"code":401,"parameters":["こんにちは"]}` +
+			strings.Repeat(`,{"code":401,"parameters":["こんにちは、冒険を始めましょう！"]}`, 2000) + `]}]`,
+	}
+	for i := 1; i <= 8; i++ {
+		enWithLeftoverFile[fmt.Sprintf("Map%03d.json", i)] = `{"events":[null,{"pages":[{"list":[{"code":0,"parameters":[]}` +
+			strings.Repeat(`,{"code":401,"parameters":["The shopkeeper opened the window before breakfast."]}`, 400) + `]}]}]}`
+	}
+	if res, err := Detect(makeMZ(enWithLeftoverFile)); err != nil || res.ProbableLang != "en" {
+		t.Errorf("esperava en com um só arquivo em japonês, got lang=%q err=%v", res.ProbableLang, err)
+	}
+
+	// Códigos de controle são letras latinas, mas não são texto em inglês.
+	jaWithCodes := makeMZ(map[string]string{
+		"CommonEvents.json": `[null,{"list":[{"code":401,"parameters":["\\F[yu_odoroki_\\V[2]]\\FF[dr]\\AA[2]おはよう"]}]}]`,
+	})
+	if res, err := Detect(jaWithCodes); err != nil || res.ProbableLang != "ja" {
+		t.Errorf("esperava ja para fala curta com códigos, got lang=%q err=%v", res.ProbableLang, err)
 	}
 }
