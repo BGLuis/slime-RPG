@@ -422,7 +422,7 @@ func TestLinksAfterFloatPointToTheRightObject(t *testing.T) {
 	shared := []any{"x"}
 	// Marshal.dump([1.5, s, s]) com s = ["x"]: o link referencia o índice 2 (o float é o 1).
 	ruby := []byte("\x04\x08[\x08f\x081.5[\x06I\"\x06x\x06:\x06ET@\x07")
-	got := marshal(t, []any{1.5, shared, shared})
+	got := marshal(t, []any{RubyFloat("1.5"), shared, shared})
 	if !bytes.Equal(got, ruby) {
 		t.Fatalf("obteve % x, esperava % x", got, ruby)
 	}

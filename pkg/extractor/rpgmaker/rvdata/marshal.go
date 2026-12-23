@@ -8,7 +8,6 @@ import (
 	"io"
 	"reflect"
 	"slices"
-	"strconv"
 )
 
 const (
@@ -51,6 +50,10 @@ type RubySymbol struct {
 func (s RubySymbol) String() string {
 	return ":" + s.Name
 }
+
+// RubyFloat é um Float como está no arquivo. O Ruby 1.9 grava 17 dígitos e, depois
+// de um \0, bits da mantissa que não cabem neles: converter o número o alteraria.
+type RubyFloat string
 
 // RubyString representa uma string Ruby com seus atributos IVAR (ex: encoding :E => true).
 type RubyString struct {
@@ -134,10 +137,7 @@ func (r *Reader) Read() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		f, err := strconv.ParseFloat(string(raw), 64)
-		if err != nil {
-			return 0.0, nil
-		}
+		f := RubyFloat(raw)
 		r.objects = append(r.objects, f)
 		return f, nil
 	case TypeSymbol:
@@ -506,13 +506,12 @@ func (w *Writer) Write(v any) error {
 		w.buf.WriteByte(TypeFixnum)
 		w.writeFixnum(val)
 		return nil
-	case float64:
+	case RubyFloat:
 		// Float ocupa um índice na tabela de objetos do Ruby (o Reader também o
 		// conta); sem isso, todo TYPE_LINK gravado depois aponta para o objeto errado.
 		w.objects = append(w.objects, val)
 		w.buf.WriteByte(TypeFloat)
-		s := strconv.FormatFloat(val, 'g', -1, 64)
-		w.writeBlob([]byte(s))
+		w.writeBlob([]byte(val))
 		return nil
 	case RubySymbol:
 		return w.writeSymbol(val.Name)

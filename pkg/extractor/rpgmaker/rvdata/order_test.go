@@ -99,3 +99,20 @@ func TestRepeatedKeysKeepTheFirstPosition(t *testing.T) {
 		}
 	}
 }
+
+// O Ruby 1.9 grava 17 dígitos e, depois de um \0, os bits da mantissa que faltam.
+// Reescrever o número mudaria taxas do banco de dados do jogo.
+func TestFloatsKeepTheTextOfTheFile(t *testing.T) {
+	for _, body := range []string{
+		"f\x1c-0.050000000000000003\x00\x99",
+		"f\x180.94999999999999995",
+		"f\x080.5", "f\x060", "f\x07-0", "f\x08inf", "f\x09-inf", "f\x08nan", "f\x091e20",
+		"[\x08f\x0b1.05\x00\x99[\x06i\x06@\x07",
+		"{\x06f\x081.5i\x06",
+	} {
+		data := []byte("\x04\x08" + body)
+		if got := marshal(t, unmarshal(t, data)); !bytes.Equal(got, data) {
+			t.Errorf("obteve %q, esperava %q", got, data)
+		}
+	}
+}
