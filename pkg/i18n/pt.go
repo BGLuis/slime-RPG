@@ -327,6 +327,7 @@ EXEMPLOS:
 	"tui_err_memory_open":      "erro ao abrir banco de memória %s",
 	"tui_run_canceled":         "Tradução cancelada: nada foi gravado no jogo.",
 	"tui_run_rate_limited":     "O provedor limitou as requisições (HTTP 429): ative os proxies ou use uma VPN e rode de novo.",
+	"tui_run_proxies_limited":  "O provedor limitou as requisições (HTTP 429) mesmo com os proxies: espere um pouco ou use uma VPN e rode de novo.",
 	"tui_run_auth":             "O provedor recusou a chave de API (HTTP 401/403).",
 	"tui_run_failing":          "O provedor falhou seguidamente: confira o serviço ou o modelo (Ollama).",
 	"gui_detecting":            "Procurando jogo…",

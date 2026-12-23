@@ -17,7 +17,7 @@ import (
 )
 
 // outageProvider envia um texto por vez e falha com os erros de fail, em ordem,
-// depois das primeiras healthy chamadas. O último erro se repete.
+// depois das primeiras healthy chamadas. O último erro se repete; nil é um sucesso.
 type outageProvider struct {
 	healthy     int
 	concurrency int
@@ -40,7 +40,9 @@ func (p *outageProvider) TranslateBatch(_ context.Context, texts []string, _, _ 
 	p.mu.Unlock()
 	time.Sleep(time.Second)
 	if failed := call - p.healthy; failed > 0 && len(p.fail) > 0 {
-		return nil, p.fail[min(failed, len(p.fail))-1]
+		if err := p.fail[min(failed, len(p.fail))-1]; err != nil {
+			return nil, err
+		}
 	}
 	return []string{"PT[" + texts[0] + "]"}, nil
 }
@@ -124,5 +126,35 @@ func TestOutageWithRateLimitReportsRateLimit(t *testing.T) {
 	}
 	if !snap.RateLimited || snap.ExitCode != 1 {
 		t.Errorf("snapshot = %+v", snap)
+	}
+}
+
+type proxiedProvider struct{ outageProvider }
+
+func (*proxiedProvider) CanBypassRateLimit() bool { return true }
+
+// Com os proxies ligados o 429 só derruba o job quando eles também falham. O erro
+// precisa citar o limite, e sem mandar ligar os proxies que já estão ligados.
+func TestOutageAfterRateLimitWithProxies(t *testing.T) {
+	limited, down := provider.ErrRateLimited, provider.ErrUnavailable
+	for _, tc := range []struct {
+		name string
+		fail []error
+		want error
+	}{
+		{"429 persistente", []error{limited}, ErrProxiesLimited},
+		{"proxies caem depois do 429", []error{limited, down}, ErrProxiesLimited},
+		{"429 superado antes da queda", []error{limited, nil, down}, provider.ErrCircuitBreakerOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &proxiedProvider{outageProvider{concurrency: 1, fail: tc.fail}}
+			snap, err := outageRun(t, baseConfig(writeGame(t)), prov)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("esperava %v, obteve %v", tc.want, err)
+			}
+			if limited := tc.want == ErrProxiesLimited; snap.RateLimited != limited || snap.ExitCode != 1 {
+				t.Errorf("snapshot = %+v", snap)
+			}
+		})
 	}
 }

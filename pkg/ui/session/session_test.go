@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
+	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 )
 
@@ -126,6 +127,18 @@ func TestRunErrorTextDoesNotCallAFailingProviderUnavailable(t *testing.T) {
 		i18n.Set(l)
 		got := RunErrorText(provider.ErrCircuitBreakerOpen)
 		if strings.Contains(got, unavailable) || !strings.Contains(got, "Ollama") {
+			t.Errorf("%s: %q", l, got)
+		}
+	}
+}
+
+func TestRunErrorTextNamesRateLimitThatOutlastsTheProxies(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	for l, enable := range map[i18n.Lang]string{i18n.PT: "ative", i18n.EN: "enable"} {
+		i18n.Set(l)
+		got := RunErrorText(job.ErrProxiesLimited)
+		if !strings.Contains(got, "HTTP 429") || strings.Contains(got, enable) {
 			t.Errorf("%s: %q", l, got)
 		}
 	}
