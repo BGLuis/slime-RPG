@@ -175,6 +175,7 @@ EXAMPLES:
 	"tm_migrate_need":     "tm migrate-legacy requires --dir",
 	"tm_migrate_done":     "%d files, %d entries imported into %s\n",
 	"tm_migrate_skip":     "Skipped (null translation): %d; with source == target: %d\n",
+	"filenames_failed":    "Distinct names not translated: %d; no output files were written",
 	"filenames_kept":      "Originals kept: %d\n",
 	"list_extractors":     "Available extractors:",
 	"list_translators":    "Available translators:",
