@@ -15,6 +15,9 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/model"
 )
 
+// jsOperand é um número, identificador ou variável do jogo (\V[n]) numa expressão.
+const jsOperand = `(?:[A-Za-z0-9_$.]+|\\[Vv]\[\d+\])`
+
 var (
 	rxPluginsFile = regexp.MustCompile(`(?i)^plugins\.js$`)
 
@@ -59,7 +62,7 @@ var (
 	}
 
 	jsCommentOrCodeRE = regexp.MustCompile(`(?://|/\*|\bGraphics\.|\bSceneManager\.|\bDataManager\.|\bAudioManager\.|\bBattleManager\.|\$game[A-Z]|\bES\.[a-z])`)
-	jsExprRE          = regexp.MustCompile(`^[A-Za-z_$][\w$.]*\s*[+\-*/%]\s*[A-Za-z0-9_$.]+(?:\s*[+\-*/%]\s*[A-Za-z0-9_$.]+)*$`)
+	jsExprRE          = regexp.MustCompile(`^(?:[A-Za-z_$][\w$.]*\s*[+\-*/%]|(?:\d[\d.]*|\\[Vv]\[\d+\])\s*[+*/%])\s*` + jsOperand + `(?:\s*[+\-*/%]\s*` + jsOperand + `)*$`)
 	jsReturnRE        = regexp.MustCompile(`^return(?:\s+(?:true|false|null|undefined|NaN|this\b|-?\d+(?:\.\d+)?|!.*))?$`)
 
 	cjkRE = regexp.MustCompile(`[\x{3040}-\x{30ff}\x{3400}-\x{4dbf}\x{4e00}-\x{9fff}\x{f900}-\x{faff}\x{ac00}-\x{d7af}]`)
