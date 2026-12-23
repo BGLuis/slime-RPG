@@ -1,0 +1,128 @@
+package job
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BGLuis/slime-rpg/pkg/event"
+	"github.com/BGLuis/slime-rpg/pkg/metadata"
+	"github.com/BGLuis/slime-rpg/pkg/provider"
+)
+
+// outageProvider envia um texto por vez e falha com os erros de fail, em ordem,
+// depois das primeiras healthy chamadas. O último erro se repete.
+type outageProvider struct {
+	healthy     int
+	concurrency int
+	fail        []error
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *outageProvider) ID() string { return "google" }
+
+func (p *outageProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{MaxChars: 5000, MaxItems: 1, Concurrency: p.concurrency}
+}
+
+func (p *outageProvider) TranslateBatch(_ context.Context, texts []string, _, _ string) ([]string, error) {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+	time.Sleep(time.Second)
+	if failed := call - p.healthy; failed > 0 && len(p.fail) > 0 {
+		return nil, p.fail[min(failed, len(p.fail))-1]
+	}
+	return []string{"PT[" + texts[0] + "]"}, nil
+}
+
+// outageRun roda o job numa bolha do synctest, em que o backoff não custa tempo
+// real. Sem Memória de Tradução: a goroutine do database/sql prenderia a bolha.
+func outageRun(t *testing.T, cfg Config, prov provider.Provider) (snap Snapshot, err error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		var j *Job
+		j, err = runJob(t, cfg, nil, prov)
+		snap = j.Snapshot()
+	})
+	return snap, err
+}
+
+func TestOutageFromTheStartFailsTheRun(t *testing.T) {
+	game := writeGame(t)
+	snap, err := outageRun(t, baseConfig(game), &outageProvider{concurrency: 10, fail: []error{provider.ErrUnavailable}})
+	if !errors.Is(err, provider.ErrCircuitBreakerOpen) {
+		t.Fatalf("esperava ErrCircuitBreakerOpen, obteve %v", err)
+	}
+	if snap.ExitCode != 1 || snap.RateLimited {
+		t.Errorf("snapshot = %+v", snap)
+	}
+	if read(t, filepath.Join(game, "www", "data", "Map001.json")) != mapJSON {
+		t.Error("sem traduções o mapa deveria continuar igual ao original")
+	}
+}
+
+// A queda no meio não pode jogar fora o que já foi traduzido, e o que faltou
+// precisa ficar parcial para a próxima execução incremental tentar de novo.
+func TestOutageMidwayKeepsWhatWasTranslated(t *testing.T) {
+	const mapRel, systemRel = "www/data/Map001.json", "www/data/System.json"
+	game := writeGame(t)
+	cfg := baseConfig(game)
+	cfg.Incremental = true
+
+	// O mapa vem antes do System.json e tem dois textos.
+	_, err := outageRun(t, cfg, &outageProvider{healthy: 2, concurrency: 1, fail: []error{provider.ErrUnavailable}})
+	if !errors.Is(err, provider.ErrCircuitBreakerOpen) {
+		t.Fatalf("esperava ErrCircuitBreakerOpen, obteve %v", err)
+	}
+	mapOut := read(t, filepath.Join(game, filepath.FromSlash(mapRel)))
+	if !strings.Contains(mapOut, "PT[こんにちは]") || !strings.Contains(mapOut, "PT[勝利！]") {
+		t.Errorf("mapa traduzido antes da queda não foi gravado: %s", mapOut)
+	}
+	meta := metadata.Load(game)
+	if meta == nil {
+		t.Fatal("meta.json não gravado")
+	}
+	if got := meta.Files[mapRel].Status; got != metadata.StatusSuccess {
+		t.Errorf("status do mapa = %q, esperava %q", got, metadata.StatusSuccess)
+	}
+	if got := meta.Files[systemRel].Status; got != metadata.StatusPartial {
+		t.Errorf("status do System.json = %q, esperava %q", got, metadata.StatusPartial)
+	}
+
+	snap, err := outageRun(t, cfg, &outageProvider{concurrency: 1})
+	if err != nil || snap.ExitCode != 0 {
+		t.Fatalf("com o provedor de volta: err=%v exit=%d", err, snap.ExitCode)
+	}
+	if len(snap.Files) != 1 || snap.Files[0].Path != systemRel || snap.Files[0].Status != event.StatusSuccess {
+		t.Errorf("só o arquivo parcial deveria ser refeito: %+v", snap.Files)
+	}
+	if !strings.Contains(read(t, filepath.Join(game, filepath.FromSlash(systemRel))), "PT[勇者の旅]") {
+		t.Error("System.json não foi completado na segunda execução")
+	}
+}
+
+// Dois lotes em voo na última tentativa: um esgota as tentativas e abre o circuito,
+// o outro recebe um 429. O 429 tem uma saída que o usuário pode tomar (proxies ou
+// VPN), então a mensagem dele vence.
+func TestOutageWithRateLimitReportsRateLimit(t *testing.T) {
+	game := writeGame(t)
+	fail := slices.Repeat([]error{provider.ErrUnavailable}, 9)
+	fail = append(fail, provider.ErrRateLimited)
+	snap, err := outageRun(t, baseConfig(game), &outageProvider{concurrency: 2, fail: fail})
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("esperava ErrRateLimited, obteve %v", err)
+	}
+	if !snap.RateLimited || snap.ExitCode != 1 {
+		t.Errorf("snapshot = %+v", snap)
+	}
+}
