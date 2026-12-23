@@ -864,6 +864,21 @@ func runTMMigrateLegacy(args []string) int {
 	return 0
 }
 
+type filenamesTranslator struct{ engine *engine.Engine }
+
+func (t filenamesTranslator) TranslateBatch(ctx context.Context, texts []string, src, dst string) ([]string, error) {
+	translated, err := t.engine.TranslateBatch(ctx, texts, src, dst)
+	if err != nil {
+		return nil, err
+	}
+	// O motor preserva o original em falhas recuperáveis. Não deixe essas
+	// cópias entrarem no resumo como traduções nem confunda nomes iguais com erro.
+	if failed := t.engine.Stats().Failed; failed > 0 {
+		return nil, errors.New(i18n.T("filenames_failed", failed))
+	}
+	return translated, nil
+}
+
 // runFilenames equivale ao --mode filenames da versão Python. Sem -o, as cópias
 // com nome traduzido ficam na própria pasta, ao lado dos originais.
 func runFilenames(args []string) int {
@@ -885,7 +900,8 @@ func runFilenames(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	res, err := filenames.Process(ctx, engine.New(prov, engine.Options{}), o.input, output, filenames.Options{
+	translator := filenamesTranslator{engine: engine.New(prov, engine.Options{})}
+	res, err := filenames.Process(ctx, translator, o.input, output, filenames.Options{
 		SrcLang: o.source, TgtLang: o.target, KeepOriginal: keepOriginal,
 		Log: func(msg string) { fmt.Println(msg) },
 	})
