@@ -30,11 +30,12 @@ func rels(p *Plan) []string {
 	return out
 }
 
-// O plano do MV/MZ inclui o js/plugins.js, que fica fora da pasta data, e
-// ignora arquivos de dados sem texto (Tilesets, Animations).
+// O plano do MV/MZ inclui o js/plugins.js, que fica fora da pasta data, e os HTML
+// de plugin em data, mas não o index.html; ignora arquivos de dados sem texto
+// (Tilesets, Animations).
 func TestRPGMakerPlanIncludesPluginsJS(t *testing.T) {
 	game := t.TempDir()
-	for _, f := range []string{"www/data/System.json", "www/data/Map001.json", "www/data/Tilesets.json", "www/js/plugins.js", "www/js/rpg_core.js"} {
+	for _, f := range []string{"www/data/System.json", "www/data/Map001.json", "www/data/Tilesets.json", "www/data/DomMenu.html", "www/index.html", "www/js/plugins.js", "www/js/rpg_core.js"} {
 		touch(t, filepath.Join(game, f))
 	}
 	det, err := detector.Detect(game)
@@ -45,7 +46,7 @@ func TestRPGMakerPlanIncludesPluginsJS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"www/data/Map001.json", "www/data/System.json", "www/js/plugins.js"}
+	want := []string{"www/data/DomMenu.html", "www/data/Map001.json", "www/data/System.json", "www/js/plugins.js"}
 	if got := rels(plan); !slices.Equal(got, want) {
 		t.Errorf("arquivos = %v, esperava %v", got, want)
 	}

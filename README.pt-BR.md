@@ -29,7 +29,7 @@ Principais recursos:
 
 - **Binário único e autocontido** com três interfaces integradas: **Terminal UI** interativa (`charmbracelet/bubbletea` + `lipgloss`), **Desktop UI** nativa (`egoist/mygo`, desenhada na GPU, sem webview) e **CLI headless** (com estimativa `--dry-run` e saída estruturada em JSON Lines `--json`).
 - **Motores e formatos suportados**:
-  - **RPG Maker MV / MZ** (`www/data/*.json`, `data/*.json` e `js/plugins.js`)
+  - **RPG Maker MV / MZ** (`www/data/*.json`, `data/*.json`, menus de plugin em `data/*.html` e `js/plugins.js`)
   - **RPG Maker VX Ace / VX / XP** (`Data/*.rvdata2`, `*.rvdata`, `*.rxdata` via parser Ruby Marshal 4.8 em Go puro)
   - **WOLF RPG Editor** (`Data/BasicData`, mapas `.mps` e arquivos `.wolf`)
   - **Godot 4** (dados JSON dentro do `.pck` ao lado do executável; o pacote é regravado com a tradução)

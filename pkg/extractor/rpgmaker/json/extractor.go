@@ -62,7 +62,7 @@ func NewMVExtractor() *MVExtractor {
 	return &MVExtractor{}
 }
 
-// CanHandle verifica se o arquivo é um formato JSON, plugins.js ou CSV de eventos
+// CanHandle verifica se o arquivo é um formato JSON, plugins.js, CSV de eventos ou HTML de plugin
 // suportado pelo RPG Maker MV/MZ.
 func (e *MVExtractor) CanHandle(filePath string) bool {
 	base := filepath.Base(filePath)
@@ -77,7 +77,8 @@ func (e *MVExtractor) CanHandle(filePath string) bool {
 		rxKRDDBFile.MatchString(base) ||
 		rxKRDWordFile.MatchString(base) ||
 		rxPluginsFile.MatchString(base) ||
-		isCSVFile(base)
+		isCSVFile(base) ||
+		isHTMLFile(base)
 }
 
 // collector acumula segmentos guardando no contexto o JSON Pointer do texto,
@@ -135,7 +136,7 @@ func isTranslatableText(text string) bool {
 	return strings.TrimSpace(rest) != ""
 }
 
-// Extract extrai os segmentos traduzíveis do arquivo JSON, plugins.js ou CSV.
+// Extract extrai os segmentos traduzíveis do arquivo JSON, plugins.js, CSV ou HTML.
 func (e *MVExtractor) Extract(filePath string, data []byte) ([]*model.Segment, error) {
 	base := filepath.Base(filePath)
 	if rxPluginsFile.MatchString(base) {
@@ -143,6 +144,9 @@ func (e *MVExtractor) Extract(filePath string, data []byte) ([]*model.Segment, e
 	}
 	if isCSVFile(base) {
 		return e.extractUskCSV(filePath, data)
+	}
+	if isHTMLFile(base) {
+		return e.extractHTML(base, data)
 	}
 
 	var raw any
@@ -184,6 +188,9 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 	}
 	if isCSVFile(base) {
 		return e.injectUskCSV(filePath, originalData, segments)
+	}
+	if isHTMLFile(base) {
+		return e.injectHTML(base, originalData, segments)
 	}
 
 	type edit struct {

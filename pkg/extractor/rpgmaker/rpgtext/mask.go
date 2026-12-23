@@ -16,13 +16,15 @@ var (
 
 // MaskMatchers devolve os trechos protegidos em textos do RPG Maker. Primeiro o
 // JavaScript embutido na mensagem (\js<...>, ${...}), que precisa ser protegido
-// inteiro antes que os padrões seguintes o quebrem em pedaços; depois, na ordem da
+// inteiro antes que os padrões seguintes o quebrem em pedaços, e os marcadores {{...}}
+// dos HTML de plugin; depois, na ordem da
 // versão Python: códigos de formato, condições inline, $game*, variáveis v[1]/s[2],
 // literais e operadores (só em código), $variavelCamel e tags HTML. Os escapes de
 // um caractere (\. \| \! \^ \$ \{ \} \G) também ficam protegidos.
 func MaskMatchers() []masking.Matcher {
 	return []masking.Matcher{
 		embeddedJS{},
+		regexp.MustCompile(`\{\{.*?\}\}`),
 		regexp.MustCompile(`(?i)\\[A-Za-z]+\s*\[[^\]]*\]`),
 		balancedCondition{},
 		regexp.MustCompile(`(?i)\$game(?:variables|switches|party|actors|player|map|system|screen|timer|message|temp|troop|interpreter)\b`),

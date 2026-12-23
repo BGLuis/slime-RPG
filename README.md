@@ -29,7 +29,7 @@ Key capabilities:
 
 - **Single self-contained binary** with three built-in interfaces: interactive **Terminal UI** (`charmbracelet/bubbletea` + `lipgloss`), native **Desktop UI** (`egoist/mygo`, GPU-drawn, no webview), and **headless CLI** (with `--dry-run` estimation and `--json` JSON Lines output).
 - **Supported engines and formats**:
-  - **RPG Maker MV / MZ** (`www/data/*.json`, `data/*.json`, and `js/plugins.js`)
+  - **RPG Maker MV / MZ** (`www/data/*.json`, `data/*.json`, `data/*.html` plugin menus, and `js/plugins.js`)
   - **RPG Maker VX Ace / VX / XP** (`Data/*.rvdata2`, `*.rvdata`, `*.rxdata` via a pure-Go Ruby Marshal 4.8 parser)
   - **WOLF RPG Editor** (`Data/BasicData`, `.mps` maps, and `.wolf` archives)
   - **Godot 4** (JSON data inside the `.pck` next to the executable; the pack is rewritten with the translation)
