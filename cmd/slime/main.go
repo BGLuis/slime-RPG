@@ -26,13 +26,10 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/paths"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
-	"github.com/BGLuis/slime-rpg/pkg/provider/deepl"
-	"github.com/BGLuis/slime-rpg/pkg/provider/google"
-	"github.com/BGLuis/slime-rpg/pkg/provider/ollama"
 	"github.com/BGLuis/slime-rpg/pkg/provider/proxy"
 	"github.com/BGLuis/slime-rpg/pkg/settings"
-	"github.com/BGLuis/slime-rpg/pkg/ui/desktop"
 	"github.com/BGLuis/slime-rpg/pkg/ui/native"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/BGLuis/slime-rpg/pkg/ui/tui"
 	"github.com/BGLuis/slime-rpg/pkg/validator"
 	tea "github.com/charmbracelet/bubbletea"
@@ -102,11 +99,7 @@ func main() {
 
 	switch mode {
 	case modeGUI:
-		run := desktop.Run
-		if o.native {
-			run = native.Run
-		}
-		if err := run(o.input); err != nil {
+		if err := native.Run(o.input); err != nil {
 			fmt.Fprint(os.Stderr, i18n.T("err_gui_start", err))
 			os.Exit(1)
 		}
@@ -168,7 +161,7 @@ func resolveDispatch(argv0, cmd string, args []string, isTerminal bool, errorHan
 		return modeCLI, o, err
 	}
 
-	if cmd == "gui" || o.native || isGUIExecutable(argv0) {
+	if cmd == "gui" || isGUIExecutable(argv0) {
 		o.gui = true
 	}
 	if cmd == "tui" {
@@ -199,7 +192,7 @@ type translateOptions struct {
 	synopsis, model                           string
 	noBackup, memoryOnly, switchEngine        bool
 	incremental, noProxy, dryRun, jsonOutput  bool
-	tui, gui, native, review, check, tour     bool
+	tui, gui, review, check, tour             bool
 	extractor                                 string
 	extOpts                                   optionList
 }
@@ -240,7 +233,7 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	str(&o.source, "ja", "Idioma de origem", "s", "source", "from")
 	str(&o.target, "pt", "Idioma de destino", "d", "target", "to")
 	str(&o.synopsis, "", "Sinopse do jogo", "synopsis", "sinopse")
-	str(&o.model, os.Getenv("OLLAMA_MODEL"), "Modelo do Ollama", "model")
+	str(&o.model, "", "Modelo do Ollama", "model")
 	boolean(&o.noBackup, false, "Não criar backup", "no-backup")
 	boolean(&o.memoryOnly, false, "Só a Memória de Tradução", "memory-only", "offline")
 	boolean(&o.switchEngine, false, "Trocar de provedor", "switch-engine")
@@ -252,30 +245,15 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	boolean(&o.check, false, "Executa verificação estática + smoke test headless após traduzir", "check")
 	boolean(&o.tour, false, "Durante --check, exercita carregamento de mapas e cenas comuns", "tour")
 	boolean(&o.tui, false, "Forçar Terminal UI", "tui")
-	boolean(&o.gui, false, "Forçar Desktop UI", "gui")
-	boolean(&o.native, false, "Desktop UI nativa, sem webview (experimental)", "native")
+	boolean(&o.gui, false, "Forçar Desktop UI", "gui", "native")
 }
 
 func newProvider(o translateOptions) (provider.Provider, error) {
-	switch memory.NormalizeEngine(o.translator) {
-	case "deepl":
-		key := os.Getenv("DEEPL_API_KEY")
-		if key == "" {
-			return nil, errors.New(i18n.T("err_deepl_key"))
-		}
-		return deepl.NewDeepLTranslator(key), nil
-	case "ollama":
-		endpoint := os.Getenv("OLLAMA_HOST")
-		if endpoint == "" {
-			endpoint = ollama.DefaultEndpoint
-		}
-		return ollama.NewOllamaTranslator(endpoint, o.model, o.synopsis), nil
-	case "google":
-		pm := proxy.NewManager(!o.noProxy, nil)
-		pm.UsePublicSources()
-		return google.NewGoogleTranslator(pm), nil
-	}
-	return nil, errors.New(i18n.T("err_unknown_translator", o.translator))
+	return session.NewProvider(providerParams(o))
+}
+
+func providerParams(o translateOptions) session.ProviderParams {
+	return session.ProviderParams{ID: o.translator, Model: o.model, Synopsis: o.synopsis, Proxies: !o.noProxy}
 }
 
 func runHeadless(o translateOptions) int {
