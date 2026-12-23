@@ -2,6 +2,8 @@ package validator
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -406,5 +408,126 @@ func TestHealRuntimeByBisect_IsolatesNewErrorDespitePreexistingAssets404(t *test
 	gotSystem, _ = os.ReadFile(filepath.Join(gameDir, "data/System.json"))
 	if !strings.Contains(string(gotSystem), `"Traduzido"`) {
 		t.Errorf("tradução deveria ser preservada quando só há erros pré-existentes, got:\n%s", gotSystem)
+	}
+}
+
+// Cancelar em qualquer ponto para a busca na hora: com o contexto cancelado todo
+// teste falha, e continuar acusaria arquivos sem culpa. Os arquivos em teste voltam
+// ao conteúdo recebido; os consertos já concluídos ficam e são devolvidos.
+func TestHealCancelledAtAnyPointKeepsOnlyFinishedRepairs(t *testing.T) {
+	texts := func(prefix string, broken int) string {
+		var list []string
+		for i := range 8 {
+			text := fmt.Sprintf("%s %d", prefix, i)
+			if i == broken {
+				text = "QUEBRA"
+			}
+			list = append(list, quoteJSON(text))
+		}
+		return "[" + strings.Join(list, ",") + "]"
+	}
+	rels := []string{"data/Map001.json", "data/Map002.json", "data/Map003.json", "data/System.json"}
+	origDir := t.TempDir()
+	mustWrite(t, filepath.Join(origDir, "js/rpg_core.js"), "")
+	for _, rel := range rels[:3] {
+		mustWrite(t, filepath.Join(origDir, rel), texts("original", -1))
+	}
+	mustWrite(t, filepath.Join(origDir, "data/System.json"), "{}")
+
+	origRunner := runtimeRunner
+	t.Cleanup(func() { runtimeRunner = origRunner })
+	// heal cancela durante a execução cancelAt do navegador; 0 não cancela. A
+	// execução interrompida devolve um erro ou, com quiet, nenhum problema.
+	heal := func(cancelAt int, quiet bool) (res *HealResult, calls int, files map[string]string, err error) {
+		gameDir := t.TempDir()
+		mustWrite(t, filepath.Join(gameDir, "js/rpg_core.js"), "")
+		mustWrite(t, filepath.Join(gameDir, "data/Map001.json"), texts("traduzido", 5))
+		mustWrite(t, filepath.Join(gameDir, "data/Map002.json"), texts("traduzido", -1))
+		mustWrite(t, filepath.Join(gameDir, "data/Map003.json"), texts("traduzido", 2))
+		mustWrite(t, filepath.Join(gameDir, "data/System.json"), "{quebrado")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		runtimeRunner = func(ctx context.Context, webRoot string, _ Options) (*RuntimeResult, error) {
+			calls++
+			if calls == cancelAt {
+				cancel()
+			}
+			out := &RuntimeResult{Ran: true}
+			if ctx.Err() != nil {
+				if quiet {
+					return out, nil
+				}
+				return nil, ctx.Err()
+			}
+			for _, rel := range rels {
+				if raw, _ := os.ReadFile(filepath.Join(webRoot, rel)); strings.Contains(string(raw), "QUEBRA") {
+					out.Issues = append(out.Issues, Issue{Severity: SeverityError, Category: CategoryRuntime, Message: "texto quebrou o jogo"})
+				}
+			}
+			return out, nil
+		}
+		res, err = Heal(ctx, gameDir, Options{OriginalDir: origDir, RunRuntime: true}, rels, func(msg string) {
+			if ctx.Err() != nil && strings.Contains(msg, "preservadas") {
+				t.Errorf("cancelado na execução %d, concluiu sem ter testado: %q", cancelAt, msg)
+			}
+		})
+		files = make(map[string]string)
+		for _, rel := range rels {
+			raw, _ := os.ReadFile(filepath.Join(gameDir, rel))
+			files[rel] = string(raw)
+		}
+		return res, calls, files, err
+	}
+
+	res, total, files, err := heal(0, false)
+	if err != nil || !res.Clean || files["data/System.json"] != "{}" {
+		t.Fatalf("sem cancelar: err=%v res=%+v arquivos=%v", err, res, files)
+	}
+	for i, broken := range []int{5, -1, 2} {
+		want := strings.Replace(texts("traduzido", broken), "QUEBRA", fmt.Sprintf("original %d", broken), 1)
+		if files[rels[i]] != want {
+			t.Fatalf("sem cancelar, %s = %s", rels[i], files[rels[i]])
+		}
+	}
+	received := map[string]string{
+		"data/Map001.json": texts("traduzido", 5), "data/Map002.json": texts("traduzido", -1),
+		"data/Map003.json": texts("traduzido", 2), "data/System.json": "{quebrado",
+	}
+	halfway := false // um culpado confirmado e o outro ainda em teste
+	for k := 1; k <= total; k++ {
+		for _, quiet := range []bool{false, true} {
+			res, calls, files, err := heal(k, quiet)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("cancelado na execução %d: err = %v", k, err)
+			}
+			if calls != k {
+				t.Errorf("cancelado na execução %d: o navegador abriu mais %d vez(es)", k, calls-k)
+			}
+			repaired := make(map[string]bool)
+			if res != nil {
+				for _, act := range res.Actions {
+					repaired[act.File] = true
+				}
+			}
+			for _, rel := range rels {
+				if repaired[rel] == (files[rel] == received[rel]) {
+					t.Errorf("cancelado na execução %d: %s conserto=%v conteúdo=%s", k, rel, repaired[rel], files[rel])
+				}
+				if repaired[rel] && strings.Contains(strings.ToLower(files[rel]), "quebra") {
+					t.Errorf("cancelado na execução %d: %s dado como consertado: %s", k, rel, files[rel])
+				}
+			}
+			if repaired["data/Map002.json"] {
+				t.Errorf("cancelado na execução %d: acusou um arquivo sem culpa", k)
+			}
+			// O JSON inválido é consertado logo depois da primeira execução.
+			if k > 1 && files["data/System.json"] != "{}" {
+				t.Errorf("cancelado na execução %d: o JSON inválido voltou ao jogo", k)
+			}
+			halfway = halfway || repaired["data/Map001.json"] != repaired["data/Map003.json"]
+		}
+	}
+	if !halfway {
+		t.Error("o cenário precisa de um cancelamento entre os dois culpados")
 	}
 }

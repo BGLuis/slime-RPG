@@ -107,7 +107,7 @@ func Validate(ctx context.Context, gameDir string, opts Options) (*Report, error
 		if webRoot == "" {
 			report.RuntimeSkippedReason = "teste headless disponível apenas para jogos HTML5/NW.js (RPG Maker MV/MZ)"
 		} else {
-			rtRes, err := runRuntimeInternal(ctx, webRoot, opts)
+			rtRes, err := runtimeRunner(ctx, webRoot, opts)
 			if err != nil {
 				report.RuntimeSkippedReason = err.Error()
 			} else {

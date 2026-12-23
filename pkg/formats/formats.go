@@ -53,6 +53,12 @@ type Rewriter interface {
 	Rewrite(rel string, data []byte) (out []byte, changed bool, err error)
 }
 
+// Accepter é implementado pelos formatos cujo Inject descarta, sem erro, uma
+// tradução que quebraria o jogo.
+type Accepter interface {
+	Accepts(source, target string) bool
+}
+
 // EngineFor devolve a engine que representa o extrator forçado (-e). O RPG Maker
 // mantém a variante já detectada quando há uma; senão assume MV/MZ.
 func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, bool) {

@@ -40,6 +40,11 @@ func (p *Plan) Close() {
 	}
 }
 
+// HasContainers indica se o job lê ou gera contêineres (.wolf, .pck).
+func (p *Plan) HasContainers() bool {
+	return p.godot != nil || (p.wolf != nil && p.wolf.RepackMode) || (p.packed != nil && p.packed.Len() > 0)
+}
+
 // Repack gera o Data.wolf com os arquivos traduzidos em processDir quando o
 // modo de reempacotamento do WOLF RPG está ligado. Sem o modo, não faz nada.
 // Devolve o caminho relativo à raiz do que foi gerado.

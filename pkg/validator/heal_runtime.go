@@ -35,7 +35,9 @@ func hasNewErrorIssues(issues []Issue, baseline map[string]bool) bool {
 }
 
 // healRuntimeByBisect usa busca binária nos arquivos modificados (e dentro do arquivo
-// culpado) para isolar erros que só aparecem durante o boot headless.
+// culpado) para isolar erros que só aparecem durante o boot headless. Com ctx cancelado
+// todo teste falha: a busca para, os arquivos em teste voltam ao conteúdo recebido e os
+// culpados já confirmados ficam com o original.
 func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot string, opts Options, candidateFiles []string, emit func(string)) []HealAction {
 	if emit == nil {
 		emit = func(string) {}
@@ -80,7 +82,7 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 	}
 	applyMask(allOrig)
 	rtOrig, err := runtimeRunner(ctx, webRoot, opts)
-	if err != nil || rtOrig == nil || !rtOrig.Ran {
+	if err != nil || rtOrig == nil || !rtOrig.Ran || ctx.Err() != nil {
 		applyMask(make([]bool, len(files)))
 		return nil
 	}
@@ -94,7 +96,7 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 
 	// Se o estado traduzido só reproduz erros já presentes no original, restaura
 	// a tradução e não desfaz nada sem evidência.
-	if testClean(make([]bool, len(files))) {
+	if testClean(make([]bool, len(files))) && ctx.Err() == nil {
 		emit("Auto-correção runtime: erro também ocorre nos arquivos originais; traduções preservadas")
 		return nil
 	}
@@ -115,7 +117,7 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 			break
 		}
 		lo, hi := 0, len(active)-1
-		for lo < hi {
+		for lo < hi && ctx.Err() == nil {
 			mid := (lo + hi) / 2
 			probe := append([]bool(nil), culprits...)
 			for k := 0; k <= mid; k++ {
@@ -126,6 +128,9 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 			} else {
 				lo = mid + 1
 			}
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		culprits[active[lo]] = true
 	}
@@ -145,6 +150,11 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 				desc = fmt.Sprintf("%d string(s) isolada(s) e revertida(s) por busca binária", n)
 				reverted = n
 			}
+		}
+		if ctx.Err() != nil {
+			// A busca dentro do arquivo não terminou: ele fica inteiro revertido.
+			desc, reverted = "arquivo revertido ao original por erro em runtime", 1
+			_ = os.WriteFile(filepath.Join(webRoot, filepath.FromSlash(f.rel)), f.orig, 0o644)
 		}
 		emit(fmt.Sprintf("Auto-correção runtime em %s: %s", f.rel, desc))
 		actions = append(actions, HealAction{File: f.rel, Description: desc, Reverted: reverted})
@@ -219,6 +229,9 @@ func bisectJSONStrings(ctx context.Context, webRoot, rel string, curData, origDa
 
 	reverted := make([]bool, len(diffs))
 	for {
+		if ctx.Err() != nil {
+			return 0, false
+		}
 		if testSubset(reverted) {
 			break
 		}
@@ -232,7 +245,7 @@ func bisectJSONStrings(ctx context.Context, webRoot, rel string, curData, origDa
 			return 0, false
 		}
 		lo, hi := 0, len(active)-1
-		for lo < hi {
+		for lo < hi && ctx.Err() == nil {
 			mid := (lo + hi) / 2
 			probe := append([]bool(nil), reverted...)
 			for k := 0; k <= mid; k++ {

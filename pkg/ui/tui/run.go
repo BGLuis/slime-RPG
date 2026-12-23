@@ -43,6 +43,12 @@ type runDoneMsg struct {
 	err error
 }
 
+// correctionsMsg traz o resultado de uma gravação das correções no jogo.
+type correctionsMsg struct {
+	files int
+	err   error
+}
+
 func (m *Model) memoryOnly() bool { return m.selectedProvider == len(providerIDs)-1 }
 
 // extractorOptions repassa só os campos do extrator preenchidos (a chave do DeepL fica de fora).
@@ -174,6 +180,66 @@ func (m *Model) handleRunDone(msg runDoneMsg) {
 	if m.view == ViewTranslating {
 		m.view = ViewResult
 	}
+}
+
+// writeCorrections leva ao jogo as correções da revisão. O job enfileira as
+// gravações: a de uma segunda revisão espera a da primeira terminar.
+func (m *Model) writeCorrections() tea.Cmd {
+	if m.job == nil || !m.finished {
+		return nil
+	}
+	if m.unwritten {
+		m.unwritten = false
+		m.statusMsg = i18n.T("tui_review_writing")
+	}
+	if m.writing == 0 {
+		m.writeCtx, m.cancelWrite = context.WithCancel(context.Background())
+	}
+	m.writing++
+	j, ctx := m.job, m.writeCtx
+	return func() tea.Msg {
+		n, err := j.WriteCorrections(ctx)
+		return correctionsMsg{files: n, err: err}
+	}
+}
+
+func (m *Model) handleCorrections(msg correctionsMsg) tea.Cmd {
+	m.writing--
+	if m.writing == 0 {
+		m.cancelWrite()
+	}
+	m.snapshot = m.job.Snapshot()
+	switch {
+	case errors.Is(msg.err, job.ErrWriteCancelled):
+		// O usuário insistiu em sair, já avisado de que a correção não iria ao jogo.
+	case msg.err != nil:
+		// Continua aberto para o usuário ler o erro; sair de novo encerra.
+		m.leaving = false
+		m.statusMsg = i18n.T("tui_review_write_fail", strings.ReplaceAll(msg.err.Error(), "\n", "; "))
+	case msg.files > 0:
+		m.statusMsg = i18n.T("tui_review_written", msg.files)
+	}
+	if m.leaving && m.writing == 0 {
+		return m.quit()
+	}
+	return nil
+}
+
+// quit encerra a TUI. Correções fora do jogo são gravadas antes, e só então a
+// memória é fechada.
+func (m *Model) quit() tea.Cmd {
+	if m.unwritten || m.writing > 0 {
+		m.leaving = true
+		var cmd tea.Cmd
+		if m.unwritten {
+			cmd = m.writeCorrections()
+		}
+		m.statusMsg = i18n.T("tui_review_leaving")
+		return cmd
+	}
+	m.stopJob()
+	m.quitting = true
+	return tea.Quit
 }
 
 // stopJob cancela o job em andamento e libera a memória; chamado ao sair ou trocar de jogo.
