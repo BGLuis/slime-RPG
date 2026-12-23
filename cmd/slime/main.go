@@ -866,6 +866,14 @@ func runTMMigrateLegacy(args []string) int {
 
 type filenamesTranslator struct{ engine *engine.Engine }
 
+func newFilenamesTranslator(prov provider.Provider) filenamesTranslator {
+	var opts engine.Options
+	if b, ok := prov.(interface{ CanBypassRateLimit() bool }); ok {
+		opts.CanBypassRateLimit = b.CanBypassRateLimit
+	}
+	return filenamesTranslator{engine: engine.New(prov, opts)}
+}
+
 func (t filenamesTranslator) TranslateBatch(ctx context.Context, texts []string, src, dst string) ([]string, error) {
 	translated, err := t.engine.TranslateBatch(ctx, texts, src, dst)
 	if err != nil {
@@ -881,7 +889,7 @@ func (t filenamesTranslator) TranslateBatch(ctx context.Context, texts []string,
 	}
 	msg := i18n.T("filenames_failed", stats.Failed)
 	switch {
-	case stats.RateLimited:
+	case stats.RateLimited || stats.Throttled:
 		msg += "\n" + i18n.T("job_throttled")
 	// Um nome recusado também abre o circuito, mesmo com outros já traduzidos.
 	case stats.CircuitOpen && stats.Successes == 0:
@@ -911,8 +919,7 @@ func runFilenames(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	translator := filenamesTranslator{engine: engine.New(prov, engine.Options{})}
-	res, err := filenames.Process(ctx, translator, o.input, output, filenames.Options{
+	res, err := filenames.Process(ctx, newFilenamesTranslator(prov), o.input, output, filenames.Options{
 		SrcLang: o.source, TgtLang: o.target, KeepOriginal: keepOriginal,
 		Log: func(msg string) { fmt.Println(msg) },
 	})
