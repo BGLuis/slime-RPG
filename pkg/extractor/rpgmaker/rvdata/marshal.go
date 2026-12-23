@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"strconv"
+	"slices"
 )
 
 const (
@@ -51,17 +51,33 @@ func (s RubySymbol) String() string {
 	return ":" + s.Name
 }
 
+// RubyFloat é um Float como está no arquivo. O Ruby 1.9 grava 17 dígitos e, depois
+// de um \0, bits da mantissa que não cabem neles: converter o número o alteraria.
+type RubyFloat string
+
 // RubyString representa uma string Ruby com seus atributos IVAR (ex: encoding :E => true).
 type RubyString struct {
 	Value      string
 	RawBytes   []byte
 	Attributes map[string]any
+	attrOrder  []string
 }
 
 // RubyObject representa uma instância de classe Ruby (ex: RPG::Map, RPG::EventCommand).
 type RubyObject struct {
 	ClassName  string
 	Attributes map[string]any
+	attrOrder  []string
+}
+
+// RubyHash representa um Hash Ruby. A ordem dos pares é dado do jogo: o Ruby
+// percorre um Hash na ordem de inserção, e um map Go não a guarda.
+type RubyHash struct {
+	Pairs []RubyPair
+}
+
+type RubyPair struct {
+	Key, Value any
 }
 
 // RubyUserDef representa objetos com serialização binária customizada (ex: Table do RGSS).
@@ -121,10 +137,7 @@ func (r *Reader) Read() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		f, err := strconv.ParseFloat(string(raw), 64)
-		if err != nil {
-			return 0.0, nil
-		}
+		f := RubyFloat(raw)
 		r.objects = append(r.objects, f)
 		return f, nil
 	case TypeSymbol:
@@ -184,8 +197,9 @@ func (r *Reader) Read() (any, error) {
 			r.objects = r.objects[:len(r.objects)-1]
 		}
 		attrs := make(map[string]any)
+		var order []string
 		for range attrCount {
-			k, err := r.Read()
+			keyName, err := r.readName()
 			if err != nil {
 				return nil, err
 			}
@@ -193,11 +207,8 @@ func (r *Reader) Read() (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			var keyName string
-			if sym, ok := k.(RubySymbol); ok {
-				keyName = sym.Name
-			} else {
-				keyName = fmt.Sprint(k)
+			if _, seen := attrs[keyName]; !seen {
+				order = append(order, keyName)
 			}
 			attrs[keyName] = v
 		}
@@ -208,20 +219,18 @@ func (r *Reader) Read() (any, error) {
 
 		if rs, ok := val.(*RubyString); ok {
 			rs.Attributes = attrs
-			if len(attrs) == 1 && attrs["E"] == true {
-				if !isLink {
-					r.objects[objIdx] = rs.Value
-				}
-				return rs.Value, nil
-			}
+			rs.attrOrder = order
 			return rs, nil
 		}
 		if ro, ok := val.(*RubyObject); ok {
 			if ro.Attributes == nil {
 				ro.Attributes = make(map[string]any)
 			}
-			for k, v := range attrs {
-				ro.Attributes[k] = v
+			for _, k := range order {
+				if _, seen := ro.Attributes[k]; !seen {
+					ro.attrOrder = append(ro.attrOrder, k)
+				}
+				ro.Attributes[k] = attrs[k]
 			}
 			return ro, nil
 		}
@@ -250,7 +259,8 @@ func (r *Reader) Read() (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		h := make(map[any]any)
+		h := &RubyHash{}
+		index := make(map[any]int)
 		objIdx := len(r.objects)
 		r.objects = append(r.objects, h)
 		r.open[objIdx] = true
@@ -264,10 +274,19 @@ func (r *Reader) Read() (any, error) {
 				return nil, err
 			}
 			switch k.(type) {
-			case []any, map[any]any:
+			case []any, *RubyHash:
 				return nil, fmt.Errorf("%w: %T", ErrInvalidHashKey, k)
 			}
-			h[k] = v
+			id := k
+			if rs, ok := k.(*RubyString); ok && len(rs.Attributes) == 1 && rs.Attributes["E"] == true {
+				id = rs.Value
+			}
+			if i, seen := index[id]; seen {
+				h.Pairs[i].Value = v
+				continue
+			}
+			index[id] = len(h.Pairs)
+			h.Pairs = append(h.Pairs, RubyPair{Key: k, Value: v})
 		}
 		delete(r.open, objIdx)
 		return h, nil
@@ -276,7 +295,7 @@ func (r *Reader) Read() (any, error) {
 		objIdx := len(r.objects)
 		r.objects = append(r.objects, ro)
 		r.open[objIdx] = true
-		className, err := r.readClassName()
+		className, err := r.readName()
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +306,7 @@ func (r *Reader) Read() (any, error) {
 			return nil, err
 		}
 		for range attrCount {
-			k, err := r.Read()
+			keyName, err := r.readName()
 			if err != nil {
 				return nil, err
 			}
@@ -295,18 +314,15 @@ func (r *Reader) Read() (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			var keyName string
-			if sym, ok := k.(RubySymbol); ok {
-				keyName = sym.Name
-			} else {
-				keyName = fmt.Sprint(k)
+			if _, seen := ro.Attributes[keyName]; !seen {
+				ro.attrOrder = append(ro.attrOrder, keyName)
 			}
 			ro.Attributes[keyName] = v
 		}
 		delete(r.open, objIdx)
 		return ro, nil
 	case TypeUserDef:
-		className, err := r.readClassName()
+		className, err := r.readName()
 		if err != nil {
 			return nil, err
 		}
@@ -337,15 +353,15 @@ func (r *Reader) Read() (any, error) {
 	}
 }
 
-// readClassName lê o nome da classe, que no formato é sempre um símbolo.
-func (r *Reader) readClassName() (string, error) {
+// readName lê o nome de uma classe ou de um atributo, que no formato é sempre um símbolo.
+func (r *Reader) readName() (string, error) {
 	val, err := r.Read()
 	if err != nil {
 		return "", err
 	}
 	sym, ok := val.(RubySymbol)
 	if !ok {
-		return "", fmt.Errorf("%w: class name is a %T", ErrUnsupportedToken, val)
+		return "", fmt.Errorf("%w: name is a %T", ErrUnsupportedToken, val)
 	}
 	return sym.Name, nil
 }
@@ -488,21 +504,20 @@ func (w *Writer) Write(v any) error {
 		w.buf.WriteByte(TypeFixnum)
 		w.writeFixnum(val)
 		return nil
-	case float64:
+	case RubyFloat:
 		// Float ocupa um índice na tabela de objetos do Ruby (o Reader também o
 		// conta); sem isso, todo TYPE_LINK gravado depois aponta para o objeto errado.
 		w.objects = append(w.objects, val)
 		w.buf.WriteByte(TypeFloat)
-		s := strconv.FormatFloat(val, 'g', -1, 64)
-		w.writeBlob([]byte(s))
+		w.writeBlob([]byte(val))
 		return nil
 	case RubySymbol:
 		return w.writeSymbol(val.Name)
 	case string:
 		// String Go nativa é gravada como TYPE_IVAR + TYPE_STRING com :E => true (UTF-8).
-		// Strings iguais continuam objetos distintos: o Reader converte toda string
-		// UTF-8 em string Go, e ligá-las por valor faria o Ruby compartilhar (e
-		// mutar em conjunto) strings que eram independentes no arquivo original.
+		// Strings iguais são objetos distintos: ligá-las por valor faria o Ruby
+		// compartilhar (e mutar em conjunto) strings independentes. A string que o
+		// arquivo compartilha é um *RubyString.
 		w.objects = append(w.objects, val)
 
 		w.buf.WriteByte(TypeIVAR)
@@ -533,19 +548,10 @@ func (w *Writer) Write(v any) error {
 			w.buf.WriteByte(TypeIVAR)
 			w.buf.WriteByte(TypeString)
 			w.writeBlob(payload)
-			w.writeFixnum(int64(len(val.Attributes)))
-			for k, attrV := range val.Attributes {
-				if err := w.writeSymbol(k); err != nil {
-					return err
-				}
-				if err := w.Write(attrV); err != nil {
-					return err
-				}
-			}
-		} else {
-			w.buf.WriteByte(TypeString)
-			w.writeBlob(payload)
+			return w.writeAttributes(val.Attributes, val.attrOrder)
 		}
+		w.buf.WriteByte(TypeString)
+		w.writeBlob(payload)
 		return nil
 	case []any:
 		// Slices vazios compartilham o mesmo endereço em Go (zerobase): só um slice
@@ -569,25 +575,23 @@ func (w *Writer) Write(v any) error {
 			}
 		}
 		return nil
-	case map[any]any:
+	case *RubyHash:
 		ptr := reflect.ValueOf(val).Pointer()
-		if ptr != 0 {
-			if idx, ok := w.ptrMap[ptr]; ok {
-				w.buf.WriteByte(TypeLink)
-				w.writeFixnum(int64(idx))
-				return nil
-			}
-			w.ptrMap[ptr] = len(w.objects)
+		if idx, ok := w.ptrMap[ptr]; ok {
+			w.buf.WriteByte(TypeLink)
+			w.writeFixnum(int64(idx))
+			return nil
 		}
+		w.ptrMap[ptr] = len(w.objects)
 		w.objects = append(w.objects, val)
 
 		w.buf.WriteByte(TypeHash)
-		w.writeFixnum(int64(len(val)))
-		for k, itemV := range val {
-			if err := w.Write(k); err != nil {
+		w.writeFixnum(int64(len(val.Pairs)))
+		for _, pair := range val.Pairs {
+			if err := w.Write(pair.Key); err != nil {
 				return err
 			}
-			if err := w.Write(itemV); err != nil {
+			if err := w.Write(pair.Value); err != nil {
 				return err
 			}
 		}
@@ -606,16 +610,7 @@ func (w *Writer) Write(v any) error {
 		if err := w.writeSymbol(val.ClassName); err != nil {
 			return err
 		}
-		w.writeFixnum(int64(len(val.Attributes)))
-		for k, attrV := range val.Attributes {
-			if err := w.writeSymbol(k); err != nil {
-				return err
-			}
-			if err := w.Write(attrV); err != nil {
-				return err
-			}
-		}
-		return nil
+		return w.writeAttributes(val.Attributes, val.attrOrder)
 	case *RubyUserDef:
 		ptr := reflect.ValueOf(val).Pointer()
 		if idx, ok := w.ptrMap[ptr]; ok {
@@ -635,6 +630,35 @@ func (w *Writer) Write(v any) error {
 	default:
 		return fmt.Errorf("unsupported type to marshal: %T", v)
 	}
+}
+
+// writeAttributes grava os atributos na ordem em que foram lidos. Os que não
+// estavam no arquivo vão no fim, ordenados, para a saída ser sempre a mesma.
+func (w *Writer) writeAttributes(attrs map[string]any, order []string) error {
+	names := make([]string, 0, len(attrs))
+	for _, name := range order {
+		if _, ok := attrs[name]; ok {
+			names = append(names, name)
+		}
+	}
+	if len(names) < len(attrs) {
+		for _, name := range sortedKeys(attrs) {
+			if !slices.Contains(order, name) {
+				names = append(names, name)
+			}
+		}
+	}
+
+	w.writeFixnum(int64(len(names)))
+	for _, name := range names {
+		if err := w.writeSymbol(name); err != nil {
+			return err
+		}
+		if err := w.Write(attrs[name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *Writer) writeSymbol(name string) error {

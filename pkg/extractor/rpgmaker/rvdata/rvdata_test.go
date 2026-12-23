@@ -47,7 +47,7 @@ func TestMarshal_PrimitivesAndLinks(t *testing.T) {
 		t.Fatalf("expected array of 4 elements, got %T: %v", unmarshaled, unmarshaled)
 	}
 
-	if arr[0] != "primeira_string" || arr[1] != "segunda_string" {
+	if textOf(arr[0]) != "primeira_string" || textOf(arr[1]) != "segunda_string" {
 		t.Errorf("strings did not match: %v, %v", arr[0], arr[1])
 	}
 
@@ -137,7 +137,7 @@ func TestRVDataExtractor_ExtractAndInject(t *testing.T) {
 		ClassName: "RPG::Map",
 		Attributes: map[string]any{
 			"@display_name": "Vila Inicial",
-			"@events":       map[any]any{int64(1): event},
+			"@events":       &RubyHash{Pairs: []RubyPair{{int64(1), event}}},
 		},
 	}
 
@@ -203,23 +203,23 @@ func TestRVDataExtractor_ExtractAndInject(t *testing.T) {
 		t.Fatalf("unexpected reloaded map: %T", reloaded)
 	}
 
-	if reloadedMap.Attributes["@display_name"] != "Starting Village" {
+	if textOf(reloadedMap.Attributes["@display_name"]) != "Starting Village" {
 		t.Errorf("display_name not translated: %v", reloadedMap.Attributes["@display_name"])
 	}
 
-	eventsMap := reloadedMap.Attributes["@events"].(map[any]any)
-	reloadedEv := eventsMap[int64(1)].(*RubyObject)
+	eventsMap := reloadedMap.Attributes["@events"].(*RubyHash)
+	reloadedEv := eventsMap.Pairs[0].Value.(*RubyObject)
 	pages := reloadedEv.Attributes["@pages"].([]any)
 	cmds := pages[0].(*RubyObject).Attributes["@list"].([]any)
 
 	textCmd := cmds[0].(*RubyObject)
-	if textCmd.Attributes["@parameters"].([]any)[0] != "Hello RPG Maker adventurer!" {
+	if textOf(textCmd.Attributes["@parameters"].([]any)[0]) != "Hello RPG Maker adventurer!" {
 		t.Errorf("text command not translated: %v", textCmd.Attributes["@parameters"])
 	}
 
 	choicesCmd := cmds[1].(*RubyObject)
 	choicesList := choicesCmd.Attributes["@parameters"].([]any)[0].([]any)
-	if choicesList[0] != "Fight" || choicesList[1] != "Flee" {
+	if textOf(choicesList[0]) != "Fight" || textOf(choicesList[1]) != "Flee" {
 		t.Errorf("choices not translated: %v", choicesList)
 	}
 }
@@ -244,6 +244,11 @@ func unmarshal(t *testing.T, data []byte) any {
 		t.Fatalf("Read: %v", err)
 	}
 	return v
+}
+
+func textOf(v any) string {
+	text, _ := stringVal(v)
+	return text
 }
 
 func command(code int64, params ...any) *RubyObject {
@@ -312,7 +317,7 @@ func TestSharedMoveCommandsSurviveTranslation(t *testing.T) {
 		reloaded[3].(*RubyObject).Attributes["@parameters"].([]any)[0] != gotRoute[1] {
 		t.Error("comandos 505 devem continuar apontando para os mesmos RPG::MoveCommand da rota")
 	}
-	if reloaded[0].(*RubyObject).Attributes["@parameters"].([]any)[0] != "TR:Hello" {
+	if textOf(reloaded[0].(*RubyObject).Attributes["@parameters"].([]any)[0]) != "TR:Hello" {
 		t.Errorf("texto não traduzido: %v", reloaded[0].(*RubyObject).Attributes["@parameters"])
 	}
 }
@@ -347,12 +352,12 @@ func TestDatabaseFilesExtractPlayerFacingFields(t *testing.T) {
 		t.Errorf("Actors: extraiu %q, esperava %q", srcs, want)
 	}
 	saved := unmarshal(t, out).([]any)[1].(*RubyObject).Attributes
-	if saved["@nickname"] != "TR:The Brave" || saved["@character_name"] != "Actor1" {
+	if textOf(saved["@nickname"]) != "TR:The Brave" || textOf(saved["@character_name"]) != "Actor1" {
 		t.Errorf("Actors após injeção: %v", saved)
 	}
 
 	mapInfo := &RubyObject{ClassName: "RPG::MapInfo", Attributes: map[string]any{"@name": "Castle Map", "@parent_id": int64(0)}}
-	if _, srcs := translate(t, "MapInfos.rvdata2", marshal(t, map[any]any{int64(1): mapInfo}), upper); !slices.Equal(srcs, []string{"Castle Map"}) {
+	if _, srcs := translate(t, "MapInfos.rvdata2", marshal(t, &RubyHash{Pairs: []RubyPair{{int64(1), mapInfo}}}), upper); !slices.Equal(srcs, []string{"Castle Map"}) {
 		t.Errorf("MapInfos: extraiu %q", srcs)
 	}
 }
@@ -377,7 +382,7 @@ func TestSystemExtractsTitleCurrencyListsAndTerms(t *testing.T) {
 		}
 	}
 	reloaded := unmarshal(t, out).(*RubyObject)
-	if reloaded.Attributes["@terms"].(*RubyObject).Attributes["@basic"].([]any)[0] != "TR:Level" {
+	if textOf(reloaded.Attributes["@terms"].(*RubyObject).Attributes["@basic"].([]any)[0]) != "TR:Level" {
 		t.Errorf("termo não injetado: %v", reloaded.Attributes["@terms"])
 	}
 }
@@ -403,7 +408,7 @@ func TestMapTablePreservedAndExtractionOrderIsStable(t *testing.T) {
 		ev := &RubyObject{ClassName: "RPG::Event", Attributes: map[string]any{"@name": "EV001", "@pages": []any{
 			&RubyObject{ClassName: "RPG::Event::Page", Attributes: map[string]any{"@list": []any{command(401, "A"), command(401, "B"), command(102, []any{"C", "D"}, int64(1))}}},
 		}}}
-		return marshal(t, &RubyObject{ClassName: "RPG::Map", Attributes: map[string]any{"@display_name": "Town", "@data": table, "@events": map[any]any{int64(2): ev, int64(1): ev}}})
+		return marshal(t, &RubyObject{ClassName: "RPG::Map", Attributes: map[string]any{"@display_name": "Town", "@data": table, "@events": &RubyHash{Pairs: []RubyPair{{int64(2), ev}, {int64(1), ev}}}}})
 	}
 
 	out, first := translate(t, "Map001.rvdata2", build(), upper)
@@ -422,7 +427,7 @@ func TestLinksAfterFloatPointToTheRightObject(t *testing.T) {
 	shared := []any{"x"}
 	// Marshal.dump([1.5, s, s]) com s = ["x"]: o link referencia o índice 2 (o float é o 1).
 	ruby := []byte("\x04\x08[\x08f\x081.5[\x06I\"\x06x\x06:\x06ET@\x07")
-	got := marshal(t, []any{1.5, shared, shared})
+	got := marshal(t, []any{RubyFloat("1.5"), shared, shared})
 	if !bytes.Equal(got, ruby) {
 		t.Fatalf("obteve % x, esperava % x", got, ruby)
 	}

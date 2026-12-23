@@ -97,11 +97,11 @@ func normalize(root any) any {
 	}
 	switch v := root.(type) {
 	case *RubyObject: // RPG::Map
-		events := v.Attributes["@events"].(map[any]any)
+		events := v.Attributes["@events"].(*RubyHash)
 		byID := map[int64]*RubyObject{}
-		for k, e := range events {
-			id, _ := intVal(k)
-			byID[id] = e.(*RubyObject)
+		for _, p := range events.Pairs {
+			id, _ := intVal(p.Key)
+			byID[id] = p.Value.(*RubyObject)
 		}
 		list := []any{nil}
 		for id := int64(1); id <= int64(len(byID)); id++ {
