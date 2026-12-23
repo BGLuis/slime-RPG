@@ -189,9 +189,9 @@ func (m *Model) handleEvent(msg eventMsg) tea.Cmd {
 	return nil
 }
 
-func (m *Model) handleRunDone(msg runDoneMsg) {
+func (m *Model) handleRunDone(msg runDoneMsg) tea.Cmd {
 	if msg.job != m.job {
-		return
+		return nil
 	}
 	m.snapshot = m.job.Snapshot()
 	m.runErr = msg.err
@@ -205,6 +205,7 @@ func (m *Model) handleRunDone(msg runDoneMsg) {
 	if m.view == ViewTranslating {
 		m.view = ViewResult
 	}
+	return m.leaveIfIdle()
 }
 
 // writeCorrections leva ao jogo as correções da revisão. O job enfileira as
@@ -299,7 +300,9 @@ func (m *Model) handleCheckDone(msg checkDoneMsg) tea.Cmd {
 }
 
 // busy diz se algo em segundo plano ainda usa os arquivos do jogo ou a memória.
-func (m *Model) busy() bool { return m.writing > 0 || m.cancelCheck != nil }
+func (m *Model) busy() bool { return m.running() || m.writing > 0 || m.cancelCheck != nil }
+
+func (m *Model) running() bool { return m.job != nil && !m.finished }
 
 // leaveIfIdle conclui a saída pedida enquanto havia algo em andamento.
 func (m *Model) leaveIfIdle() tea.Cmd {
@@ -312,24 +315,41 @@ func (m *Model) leaveIfIdle() tea.Cmd {
 // quit encerra a TUI. O que estiver em andamento termina antes, correções fora
 // do jogo são gravadas, e só então a memória é fechada.
 func (m *Model) quit() tea.Cmd {
-	if m.cancelCheck != nil {
-		m.leaving = true
+	var cmd tea.Cmd
+	switch {
+	case m.running():
+		m.cancel()
+		m.statusMsg = i18n.T("tui_job_stopping")
+	case m.cancelCheck != nil:
 		m.cancelCheck()
 		m.statusMsg = i18n.T("tui_check_stopping")
-		return nil
-	}
-	if m.unwritten || m.writing > 0 {
-		m.leaving = true
-		var cmd tea.Cmd
+	case m.unwritten || m.writing > 0:
 		if m.unwritten {
 			cmd = m.writeCorrections()
 		}
 		m.statusMsg = i18n.T("tui_review_leaving")
-		return cmd
+	default:
+		m.stopJob()
+		m.quitting = true
+		return tea.Quit
 	}
-	m.stopJob()
-	m.quitting = true
-	return tea.Quit
+	m.leaving = true
+	return cmd
+}
+
+// insistOnQuit atende um novo ctrl+c durante a espera: desiste da gravação das
+// correções ou abandona o job. A verificação cancelada é sempre esperada, porque
+// está devolvendo os arquivos do jogo ao lugar.
+func (m *Model) insistOnQuit() tea.Cmd {
+	if m.writing > 0 {
+		m.cancelWrite()
+	}
+	if m.running() {
+		// A memória fica aberta: o Run abandonado ainda pode estar gravando nela.
+		m.quitting = true
+		return tea.Quit
+	}
+	return nil
 }
 
 // stopJob cancela o job em andamento e libera a memória; chamado ao sair ou trocar de jogo.

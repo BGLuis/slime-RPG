@@ -165,8 +165,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case runDoneMsg:
-		m.handleRunDone(msg)
-		return m, nil
+		return m, m.handleRunDone(msg)
 
 	case correctionsMsg:
 		return m, m.handleCorrections(msg)
@@ -176,8 +175,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if m.leaving {
-			if msg.String() == "ctrl+c" && m.writing > 0 {
-				m.cancelWrite()
+			if msg.String() == "ctrl+c" {
+				return m, m.insistOnQuit()
 			}
 			return m, nil
 		}

@@ -269,6 +269,7 @@ EXEMPLOS:
 	"tui_foot_edit":            "  digite a tradução · enter salvar · esc cancelar",
 	"tui_foot_review":          "  ↑↓ segmento · tab filtro · e editar · b bloquear · esc/enter voltar ao resultado",
 	"tui_foot_result":          "  r revisar · v verificar · n outro jogo · q sair",
+	"tui_job_stopping":         "Encerrando… ctrl+c de novo sai já e pode deixar o jogo pela metade.",
 	"tui_check_ok":             "Verificação concluída: 0 erros (%d aviso(s)).",
 	"tui_check_err":            "Verificação encontrou %d erro(s): %s",
 	"tui_check_running":        "Verificando o jogo no navegador…",
