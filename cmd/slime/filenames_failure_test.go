@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/BGLuis/slime-rpg/pkg/engine"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
@@ -194,4 +195,86 @@ func TestFilenamesTranslatorDoesNotBlameOutageForRefusedName(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || strings.Contains(err.Error(), "No request") {
 		t.Fatalf("error = %v, want only the failure count", err)
 	}
+}
+
+// scriptedFilenameProvider responde um nome por vez com os erros de fail, em ordem;
+// nil e as chamadas seguintes traduzem.
+type scriptedFilenameProvider struct {
+	bypass bool
+	fail   []error
+	calls  int
+}
+
+func (*scriptedFilenameProvider) ID() string { return "fixture" }
+
+func (p *scriptedFilenameProvider) CanBypassRateLimit() bool { return p.bypass }
+
+func (*scriptedFilenameProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{MaxItems: 1, Concurrency: 1}
+}
+
+func (p *scriptedFilenameProvider) TranslateBatch(context.Context, []string, string, string) ([]string, error) {
+	p.calls++
+	if p.calls <= len(p.fail) && p.fail[p.calls-1] != nil {
+		return nil, p.fail[p.calls-1]
+	}
+	return []string{"translated"}, nil
+}
+
+func TestFilenamesTranslatorRateLimit(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	i18n.Set(i18n.EN)
+
+	const throttled, noAnswer = "HTTP 429", "No request to the provider succeeded"
+	limited, down := provider.ErrRateLimited, provider.ErrUnavailable
+	for _, tc := range []struct {
+		name      string
+		bypass    bool
+		fail      []error
+		wantCalls int
+		wantFail  bool
+		wantCause string
+	}{
+		{"proxies recover", true, []error{limited}, 3, false, ""},
+		{"proxies stay limited", true, []error{limited, limited, limited, limited, limited}, 5, true, throttled},
+		{"proxies fail after the limit", true, []error{limited, down, down, down, down}, 5, true, throttled},
+		{"other name refused after proxies recover", true, []error{limited, nil, down, down, down, down, down}, 7, true, ""},
+		{"outage without a limit", true, []error{down, down, down, down, down}, 5, true, noAnswer},
+		{"no proxies", false, []error{limited}, 1, true, throttled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := &scriptedFilenameProvider{bypass: tc.bypass, fail: tc.fail}
+				out, err := newFilenamesTranslator(p).TranslateBatch(t.Context(), []string{"first", "second"}, "en", "pt")
+				if p.calls != tc.wantCalls {
+					t.Errorf("chamadas = %d, esperava %d", p.calls, tc.wantCalls)
+				}
+				if !tc.wantFail {
+					if err != nil || len(out) != 2 || out[0] != "translated" || out[1] != "translated" {
+						t.Errorf("nomes = %v, erro = %v", out, err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatal("esperava erro")
+				}
+				for _, cause := range []string{throttled, noAnswer} {
+					if strings.Contains(err.Error(), cause) != (cause == tc.wantCause) {
+						t.Errorf("erro = %v, esperava só a causa %q", err, tc.wantCause)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestFilenamesTranslatorStopsAtRateLimitWithoutProxySupport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &scriptedFilenameProvider{bypass: true, fail: []error{provider.ErrRateLimited}}
+		noProxySupport := struct{ provider.Provider }{p}
+		if _, err := newFilenamesTranslator(noProxySupport).TranslateBatch(t.Context(), []string{"name"}, "en", "pt"); err == nil || p.calls != 1 {
+			t.Errorf("chamadas = %d, erro = %v; esperava parar no primeiro 429", p.calls, err)
+		}
+	})
 }

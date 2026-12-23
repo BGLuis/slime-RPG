@@ -52,6 +52,7 @@ type Stats struct {
 	Successes   int  // sucessos que o circuito considera; 0 = nenhuma chamada voltou sem erro
 	Failed      int  // textos devolvidos sem tradução após esgotar as tentativas
 	RateLimited bool // o provedor bloqueou o IP e não havia como contornar
+	Throttled   bool // um lote falhou depois de um HTTP 429 contornável
 	CircuitOpen bool // falhas consecutivas desligaram o provedor
 }
 
@@ -64,6 +65,7 @@ type Engine struct {
 	successes   atomic.Int32
 	circuitOpen atomic.Bool
 	rateLimited atomic.Bool
+	throttled   atomic.Bool
 	requests    atomic.Int32
 	failed      atomic.Int32
 }
@@ -89,6 +91,7 @@ func (e *Engine) Stats() Stats {
 		Successes:   int(e.successes.Load()),
 		Failed:      int(e.failed.Load()),
 		RateLimited: e.rateLimited.Load(),
+		Throttled:   e.throttled.Load(),
 		CircuitOpen: e.circuitOpen.Load(),
 	}
 }
@@ -218,6 +221,7 @@ func makeBatches(texts []string, caps provider.Capabilities) [][]string {
 // tentativas deles, que pareceriam quedas seguidas.
 func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang string) ([]string, error) {
 	var successesBefore int32
+	throttled := false
 	for attempt := range e.opts.MaxRetries {
 		if e.unavailable() {
 			break
@@ -257,6 +261,7 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 				e.rateLimited.Store(true)
 				break
 			}
+			throttled = true
 		}
 
 		if attempt < e.opts.MaxRetries-1 {
@@ -269,6 +274,9 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 		}
 	}
 
+	if throttled {
+		e.throttled.Store(true)
+	}
 	e.failed.Add(int32(len(batch)))
 	return batch, nil
 }
