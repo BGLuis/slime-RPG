@@ -29,7 +29,7 @@ func TestFilenamesProviderExitStatus(t *testing.T) {
 	}{
 		{"provider keeps name", 200, "星", 0},
 		{"provider translates name", 200, "Star", 0},
-		{"provider unavailable", 503, "", 1},
+		{"provider rate limited", 429, "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
