@@ -100,7 +100,7 @@ func buildStringTableTypeTree(buf *bytes.Buffer) {
 	_ = binary.Write(buf, binary.LittleEndian, int32(0)) // typeDependencies count
 }
 
-func buildSyntheticStringTableBundle(t *testing.T, tableName, localeCode string, entries []stringTableEntry, trailing []byte) []byte {
+func buildSyntheticStringTableBundle(t testing.TB, tableName, localeCode string, entries []stringTableEntry, trailing []byte) []byte {
 	t.Helper()
 	st := &parsedStringTable{
 		prefixRaw:     make([]byte, 28),

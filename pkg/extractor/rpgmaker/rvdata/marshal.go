@@ -33,7 +33,14 @@ var (
 	ErrUnsupportedToken    = errors.New("unsupported ruby marshal token")
 	ErrInvalidLink         = errors.New("invalid object link index")
 	ErrInvalidSymlink      = errors.New("invalid symlink index")
+	ErrInvalidCount        = errors.New("count is negative or larger than the bytes left")
+	ErrInvalidHashKey      = errors.New("unsupported hash key")
+	ErrTooDeep             = errors.New("ruby marshal data is nested too deeply")
 )
+
+// maxDepth fica muito acima do aninhamento dos arquivos do RPG Maker. O estouro
+// de pilha, como a falta de memória, encerra o processo em vez de virar erro.
+const maxDepth = 1000
 
 // RubySymbol representa um identificador Ruby :symbol.
 type RubySymbol struct {
@@ -68,6 +75,10 @@ type Reader struct {
 	r       *bytes.Reader
 	objects []any
 	symbols []string
+	depth   int
+	// open são os índices de objects ainda em leitura. Um link para um deles faz
+	// um ciclo, que quem percorre o grafo nunca terminaria de visitar.
+	open map[int]bool
 }
 
 // NewReader inicializa um reader validando o cabeçalho mágico \x04\x08.
@@ -79,11 +90,18 @@ func NewReader(data []byte) (*Reader, error) {
 		r:       bytes.NewReader(data[2:]),
 		objects: make([]any, 0),
 		symbols: make([]string, 0),
+		open:    make(map[int]bool),
 	}, nil
 }
 
 // Read lê o próximo valor da stream.
 func (r *Reader) Read() (any, error) {
+	if r.depth >= maxDepth {
+		return nil, ErrTooDeep
+	}
+	r.depth++
+	defer func() { r.depth-- }()
+
 	b, err := r.r.ReadByte()
 	if err != nil {
 		return nil, err
@@ -134,16 +152,39 @@ func (r *Reader) Read() (any, error) {
 		return rs, nil
 	case TypeIVAR:
 		// Wrapper para objetos com atributos de instância (especialmente strings com encoding :E)
+		next, err := r.r.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if next == TypeIVAR {
+			return nil, fmt.Errorf("%w: repeated %q", ErrUnsupportedToken, next)
+		}
+		_ = r.r.UnreadByte()
+		objIdx := len(r.objects)
 		val, err := r.Read()
 		if err != nil {
 			return nil, err
 		}
-		attrCount, err := r.readFixnum()
+		isLink := len(r.objects) == objIdx
+		_, isObject := val.(*RubyObject)
+		if isObject && isLink {
+			return nil, fmt.Errorf("%w: instance variables on a link", ErrInvalidLink)
+		}
+		attrCount, err := r.readCount(minAttributeSize)
 		if err != nil {
 			return nil, err
 		}
-		attrs := make(map[string]any, attrCount)
-		for i := int64(0); i < attrCount; i++ {
+		if isObject {
+			r.open[objIdx] = true
+		}
+		// Só o objeto de classe própria entra na tabela do Ruby depois dos ivars.
+		_, isUserDef := val.(*RubyUserDef)
+		afterIvars := isUserDef && !isLink
+		if afterIvars {
+			r.objects = r.objects[:len(r.objects)-1]
+		}
+		attrs := make(map[string]any)
+		for range attrCount {
 			k, err := r.Read()
 			if err != nil {
 				return nil, err
@@ -160,12 +201,16 @@ func (r *Reader) Read() (any, error) {
 			}
 			attrs[keyName] = v
 		}
+		delete(r.open, objIdx)
+		if afterIvars {
+			r.objects = append(r.objects, val)
+		}
 
 		if rs, ok := val.(*RubyString); ok {
 			rs.Attributes = attrs
 			if len(attrs) == 1 && attrs["E"] == true {
-				if len(r.objects) > 0 {
-					r.objects[len(r.objects)-1] = rs.Value
+				if !isLink {
+					r.objects[objIdx] = rs.Value
 				}
 				return rs.Value, nil
 			}
@@ -182,31 +227,34 @@ func (r *Reader) Read() (any, error) {
 		}
 		return val, nil
 	case TypeArray:
-		length, err := r.readFixnum()
+		length, err := r.readCount(1)
 		if err != nil {
 			return nil, err
 		}
-		arr := make([]any, length)
+		arr := make([]any, 0)
 		objIdx := len(r.objects)
-		r.objects = append(r.objects, arr) // Reserva espaço para referências circulares
-		for i := int64(0); i < length; i++ {
+		r.objects = append(r.objects, arr)
+		r.open[objIdx] = true
+		for range length {
 			elem, err := r.Read()
 			if err != nil {
 				return nil, err
 			}
-			arr[i] = elem
+			arr = append(arr, elem)
 		}
 		r.objects[objIdx] = arr
+		delete(r.open, objIdx)
 		return arr, nil
 	case TypeHash:
-		pairCount, err := r.readFixnum()
+		pairCount, err := r.readCount(2)
 		if err != nil {
 			return nil, err
 		}
-		h := make(map[any]any, pairCount)
+		h := make(map[any]any)
 		objIdx := len(r.objects)
 		r.objects = append(r.objects, h)
-		for i := int64(0); i < pairCount; i++ {
+		r.open[objIdx] = true
+		for range pairCount {
 			k, err := r.Read()
 			if err != nil {
 				return nil, err
@@ -215,34 +263,30 @@ func (r *Reader) Read() (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			switch k.(type) {
+			case []any, map[any]any:
+				return nil, fmt.Errorf("%w: %T", ErrInvalidHashKey, k)
+			}
 			h[k] = v
 		}
-		r.objects[objIdx] = h
+		delete(r.open, objIdx)
 		return h, nil
 	case TypeObject:
-		classVal, err := r.Read()
-		if err != nil {
-			return nil, err
-		}
-		className := ""
-		if sym, ok := classVal.(RubySymbol); ok {
-			className = sym.Name
-		} else {
-			className = fmt.Sprint(classVal)
-		}
-
-		ro := &RubyObject{
-			ClassName:  className,
-			Attributes: make(map[string]any),
-		}
+		ro := &RubyObject{Attributes: make(map[string]any)}
 		objIdx := len(r.objects)
 		r.objects = append(r.objects, ro)
-
-		attrCount, err := r.readFixnum()
+		r.open[objIdx] = true
+		className, err := r.readClassName()
 		if err != nil {
 			return nil, err
 		}
-		for i := int64(0); i < attrCount; i++ {
+		ro.ClassName = className
+
+		attrCount, err := r.readCount(minAttributeSize)
+		if err != nil {
+			return nil, err
+		}
+		for range attrCount {
 			k, err := r.Read()
 			if err != nil {
 				return nil, err
@@ -259,18 +303,12 @@ func (r *Reader) Read() (any, error) {
 			}
 			ro.Attributes[keyName] = v
 		}
-		r.objects[objIdx] = ro
+		delete(r.open, objIdx)
 		return ro, nil
 	case TypeUserDef:
-		classVal, err := r.Read()
+		className, err := r.readClassName()
 		if err != nil {
 			return nil, err
-		}
-		className := ""
-		if sym, ok := classVal.(RubySymbol); ok {
-			className = sym.Name
-		} else {
-			className = fmt.Sprint(classVal)
 		}
 		blob, err := r.readBlob()
 		if err != nil {
@@ -290,18 +328,53 @@ func (r *Reader) Read() (any, error) {
 		if linkIdx < 0 || int(linkIdx) >= len(r.objects) {
 			return nil, fmt.Errorf("%w: %d (pool size %d)", ErrInvalidLink, linkIdx, len(r.objects))
 		}
+		if r.open[int(linkIdx)] {
+			return nil, fmt.Errorf("%w: %d links to an enclosing object", ErrInvalidLink, linkIdx)
+		}
 		return r.objects[linkIdx], nil
 	default:
 		return nil, fmt.Errorf("%w: %q (0x%02x)", ErrUnsupportedToken, b, b)
 	}
 }
 
+// readClassName lê o nome da classe, que no formato é sempre um símbolo.
+func (r *Reader) readClassName() (string, error) {
+	val, err := r.Read()
+	if err != nil {
+		return "", err
+	}
+	sym, ok := val.(RubySymbol)
+	if !ok {
+		return "", fmt.Errorf("%w: class name is a %T", ErrUnsupportedToken, val)
+	}
+	return sym.Name, nil
+}
+
+// minAttributeSize é o tamanho em bytes do menor atributo: o nome como symlink
+// (2 bytes) e um valor de um byte.
+const minAttributeSize = 3
+
+// readCount lê uma contagem de elementos que ocupam ao menos minSize bytes cada.
+// Ela vem com sinal, e num arquivo corrompido pode ser negativa ou pedir mais
+// memória do que existe. O espaço dos elementos não é reservado a partir dela:
+// listas aninhadas que cabem no arquivo uma a uma não cabem somadas na memória.
+func (r *Reader) readCount(minSize int) (int, error) {
+	n, err := r.readFixnum()
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 || n > int64(r.r.Len()/minSize) {
+		return 0, fmt.Errorf("%w: %d", ErrInvalidCount, n)
+	}
+	return int(n), nil
+}
+
 func (r *Reader) readBlob() ([]byte, error) {
-	lenFixnum, err := r.readFixnum()
+	size, err := r.readCount(1)
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, lenFixnum)
+	buf := make([]byte, size)
 	if _, err := io.ReadFull(r.r, buf); err != nil {
 		return nil, err
 	}

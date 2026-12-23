@@ -10,16 +10,21 @@ import (
 // ErrCorrupt indica fluxo LZ4 inválido ou truncado.
 var ErrCorrupt = errors.New("lz4 data corrupt")
 
+// maxRatio é o quanto o formato LZ4 consegue comprimir: cada byte do bloco rende
+// no máximo 255 bytes.
+const maxRatio = 255
+
 // DecompressBlock descompacta um bloco LZ4 bruto com tamanho descomprimido esperado.
 // Quando strictOffset é true, offsets inválidos retornam ErrCorrupt; caso contrário, encerram o loop.
 func DecompressBlock(src []byte, uncompressedSize int, strictOffset bool) ([]byte, error) {
 	srcLen := len(src)
-	srcPos := 0
-	capHint := uncompressedSize
-	if capHint < 0 {
-		capHint = 0
+	// O tamanho vem do arquivo: um valor corrompido pediria gigabytes, e a falta
+	// de memória encerra o processo em vez de virar erro.
+	if uncompressedSize < 0 || uncompressedSize > maxRatio*srcLen {
+		return nil, ErrCorrupt
 	}
-	dst := make([]byte, 0, capHint)
+	srcPos := 0
+	dst := make([]byte, 0, uncompressedSize)
 
 	for srcPos < srcLen {
 		token := src[srcPos]

@@ -79,8 +79,26 @@ func (c *WolfFileCoder) ReadU4() (uint32, error) {
 	return binary.LittleEndian.Uint32(b), nil
 }
 
+// readCount lê uma contagem u4 de elementos que ocupam ao menos minSize bytes
+// cada. O valor de um arquivo corrompido pode pedir gigabytes, e em Go a falta
+// de memória encerra o processo em vez de virar erro: por isso ele é comparado
+// com os bytes que restam antes de qualquer alocação.
+func (c *WolfFileCoder) readCount(minSize int) (int, error) {
+	n, err := c.ReadU4()
+	if err != nil {
+		return 0, err
+	}
+	if int64(n) > int64(c.r.Len()/minSize) {
+		return 0, ErrUnexpectedEOF
+	}
+	return int(n), nil
+}
+
 // ReadBytes lê n bytes da stream.
 func (c *WolfFileCoder) ReadBytes(n int) ([]byte, error) {
+	if n < 0 || n > c.r.Len() {
+		return nil, ErrUnexpectedEOF
+	}
 	b := make([]byte, n)
 	if _, err := io.ReadFull(c.r, b); err != nil {
 		return nil, err

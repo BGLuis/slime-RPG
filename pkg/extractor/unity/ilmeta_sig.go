@@ -4,6 +4,8 @@ package unity
 type sigReader struct {
 	data []byte
 	pos  int
+	// nesting é o nível do tipo em leitura dentro da assinatura.
+	nesting int
 }
 
 func newSigReader(data []byte) *sigReader {
@@ -24,6 +26,13 @@ func (s *sigReader) readByte() (byte, bool) {
 	b := s.data[s.pos]
 	s.pos++
 	return b, true
+}
+
+// readArgCount lê o número de argumentos de um tipo genérico, que ocupam ao menos
+// um byte cada na assinatura.
+func (s *sigReader) readArgCount() (uint32, bool) {
+	n, ok := s.readCompressedUint()
+	return n, ok && int(n) <= len(s.data)-s.pos
 }
 
 func (s *sigReader) readCompressedUint() (uint32, bool) {

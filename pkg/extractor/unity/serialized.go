@@ -12,6 +12,14 @@ const (
 	classIDMonoScript    = 115
 )
 
+// Tamanho em bytes do menor registro de cada tabela, somando só os campos que
+// existem em todas as versões do formato. O nó tem o mesmo tamanho mínimo em todas.
+const (
+	minTypeSize   = 4
+	minObjectSize = 16
+	minNodeSize   = 24
+)
+
 // SerializedType descreve um tipo registrado na tabela Types de um SerializedFile.
 type SerializedType struct {
 	ClassID         int32
@@ -34,11 +42,11 @@ type ObjectEntry struct {
 
 // RawBytes devolve os bytes brutos do objeto no SerializedFile.
 func (o *ObjectEntry) RawBytes() ([]byte, error) {
-	end := o.ByteStart + int64(o.ByteSize)
-	if o.ByteStart < 0 || end > int64(len(o.File.raw)) {
+	size := int64(o.ByteSize)
+	if o.ByteStart < 0 || o.ByteStart > int64(len(o.File.raw))-size {
 		return nil, errOutOfBounds
 	}
-	return o.File.raw[o.ByteStart:end], nil
+	return o.File.raw[o.ByteStart : o.ByteStart+size], nil
 }
 
 // SerializedFile representa um arquivo .assets, level* ou CAB-* da Unity.
@@ -134,6 +142,9 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 		}
 	} else {
 		r.pos = int(fileSize) - int(metaSize)
+		if r.pos < 0 {
+			return nil, errOutOfBounds
+		}
 		bigEndian, err = r.readBool()
 		if err != nil {
 			return nil, err
@@ -165,12 +176,12 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 		sf.EnableTypeTree = ett
 	}
 
-	typeCount, err := r.readInt32()
+	typeCount, err := r.readCount(minTypeSize)
 	if err != nil {
 		return nil, err
 	}
 	sf.Types = make([]SerializedType, typeCount)
-	for i := int32(0); i < typeCount; i++ {
+	for i := range typeCount {
 		st, err := parseSerializedType(r, version, sf.EnableTypeTree, false)
 		if err != nil {
 			return nil, fmt.Errorf("type %d: %w", i, err)
@@ -186,12 +197,12 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 		}
 	}
 
-	objCount, err := r.readInt32()
+	objCount, err := r.readCount(minObjectSize)
 	if err != nil {
 		return nil, err
 	}
 	sf.Objects = make([]*ObjectEntry, 0, objCount)
-	for i := int32(0); i < objCount; i++ {
+	for range objCount {
 		var pathID int64
 		if bigIDEnabled != 0 {
 			pathID, err = r.readInt64()
@@ -294,12 +305,12 @@ func ParseSerializedFile(name string, data []byte) (*SerializedFile, error) {
 		}
 	}
 
-	extCount, err := r.readInt32()
+	extCount, err := r.readCount(1)
 	if err != nil {
 		return nil, err
 	}
 	sf.Externals = make([]string, extCount)
-	for i := int32(0); i < extCount; i++ {
+	for i := range extCount {
 		if version >= 6 {
 			if _, err := r.readCString(); err != nil { // tempEmpty
 				return nil, err
@@ -426,6 +437,9 @@ func parseTypeTreeBlob(r *binReader, version uint32) (*TypeNode, error) {
 		return nil, nil
 	}
 
+	if int(nodeCount) > r.remaining()/minNodeSize {
+		return nil, errOutOfBounds
+	}
 	rawNodes := make([]rawTTNode, nodeCount)
 	for i := int32(0); i < nodeCount; i++ {
 		if _, err := r.readUint16(); err != nil { // version
