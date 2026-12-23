@@ -873,6 +873,8 @@ func (t filenamesTranslator) TranslateBatch(ctx context.Context, texts []string,
 	}
 	// O motor preserva o original em falhas recuperáveis. Não deixe essas
 	// cópias entrarem no resumo como traduções nem confunda nomes iguais com erro.
+	// Uma falha descarta também os nomes traduzidos: sem -o as cópias ficam ao lado
+	// dos originais, e repetir o comando traduziria de novo as de uma saída parcial.
 	stats := t.engine.Stats()
 	if stats.Failed == 0 {
 		return translated, nil
