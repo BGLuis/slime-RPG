@@ -569,8 +569,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	}
 
 	stats := eng.Stats()
-	proxiesLimited := stats.CircuitOpen && stats.Throttled
-	if stats.RateLimited || proxiesLimited {
+	if stats.RateLimited || stats.ThrottledOutage {
 		j.mu.Lock()
 		j.rateLimited = true
 		j.mu.Unlock()
@@ -578,7 +577,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	switch {
 	case stats.RateLimited:
 		return ErrRateLimited
-	case proxiesLimited:
+	case stats.ThrottledOutage:
 		return ErrProxiesLimited
 	case stats.CircuitOpen:
 		return provider.ErrCircuitBreakerOpen

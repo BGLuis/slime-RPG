@@ -130,7 +130,12 @@ func TestOutageWithRateLimitReportsRateLimit(t *testing.T) {
 	}
 }
 
-type proxiedProvider struct{ *outageProvider }
+type batchProvider interface {
+	provider.Provider
+	Capabilities() provider.Capabilities
+}
+
+type proxiedProvider struct{ batchProvider }
 
 func (proxiedProvider) CanBypassRateLimit() bool { return true }
 
@@ -163,5 +168,31 @@ func TestOutageAfterRateLimitWithProxies(t *testing.T) {
 				t.Errorf("nenhum arquivo parcial: %+v", snap.Files)
 			}
 		})
+	}
+}
+
+// Um texto perdido por 429 no começo não explica uma queda bem depois: culpar o
+// limite mandaria o usuário esperar em vez de conferir o serviço.
+func TestOutageLongAfterRateLimitDoesNotBlameIt(t *testing.T) {
+	lines := interruptedLines(100)
+	game, _ := interruptedGame(t, lines)
+	refused := 0
+	answer := func(_ context.Context, call int, text string) (string, error) {
+		time.Sleep(time.Second)
+		switch {
+		case text == lines[0]:
+			refused++
+			return "", provider.ErrRateLimited
+		case call > 60:
+			return "", provider.ErrUnavailable
+		}
+		return "PT " + text, nil
+	}
+	snap, err := outageRun(t, baseConfig(game), proxiedProvider{&interruptedProvider{concurrency: 2, answer: answer}})
+	if refused != 5 {
+		t.Fatalf("o texto recusado deveria esgotar as 5 tentativas antes da queda, foram %d", refused)
+	}
+	if !errors.Is(err, provider.ErrCircuitBreakerOpen) || snap.RateLimited {
+		t.Errorf("err = %v, RateLimited = %v", err, snap.RateLimited)
 	}
 }

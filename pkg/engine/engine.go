@@ -54,6 +54,11 @@ type Stats struct {
 	RateLimited bool // o provedor bloqueou o IP e não havia como contornar
 	Throttled   bool // um lote falhou depois de um HTTP 429 contornável
 	CircuitOpen bool // falhas consecutivas desligaram o provedor
+
+	// ThrottledOutage indica que um lote com 429 contornável falhou com o circuito já
+	// aberto. Throttled sozinho não explica a queda: pode vir de um texto recusado
+	// muito antes dela.
+	ThrottledOutage bool
 }
 
 // Engine implementa pipeline.Translator sobre um provider.Provider.
@@ -68,6 +73,8 @@ type Engine struct {
 	throttled   atomic.Bool
 	requests    atomic.Int32
 	failed      atomic.Int32
+
+	throttledOutage atomic.Bool
 }
 
 // New cria um motor para o provedor informado.
@@ -93,6 +100,8 @@ func (e *Engine) Stats() Stats {
 		RateLimited: e.rateLimited.Load(),
 		Throttled:   e.throttled.Load(),
 		CircuitOpen: e.circuitOpen.Load(),
+
+		ThrottledOutage: e.throttledOutage.Load(),
 	}
 }
 
@@ -279,6 +288,9 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 
 	if throttled {
 		e.throttled.Store(true)
+		if e.circuitOpen.Load() {
+			e.throttledOutage.Store(true)
+		}
 	}
 	e.failed.Add(int32(len(batch)))
 	return batch, nil
