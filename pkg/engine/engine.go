@@ -36,6 +36,12 @@ type Options struct {
 	// OnProgress recebe a quantidade de textos únicos concluídos e o total.
 	OnProgress func(done, total int)
 
+	// OnBatch recebe cada lote assim que ele termina, mesmo que outro já tenha
+	// falhado, para que o chamador guarde o que TranslateBatch descarta ao devolver
+	// erro. Texto que o provedor não traduziu vem igual ao original. As chamadas
+	// nunca são simultâneas.
+	OnBatch func(texts, translations []string)
+
 	// OnRateLimited é chamado a cada HTTP 429 recebido.
 	OnRateLimited func()
 }
@@ -141,6 +147,9 @@ func (e *Engine) TranslateBatch(ctx context.Context, texts []string, srcLang, tg
 						results[pos] = out[i]
 					}
 				}
+				if e.opts.OnBatch != nil {
+					e.opts.OnBatch(batch, out)
+				}
 				done += len(batch)
 				if e.opts.OnProgress != nil {
 					e.opts.OnProgress(done, len(unique))
@@ -163,6 +172,10 @@ feed:
 
 	if fatalErr != nil {
 		return nil, fatalErr
+	}
+	// O cancelamento pode chegar sem que nenhum lote falhe por causa dele.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return results, nil
 }

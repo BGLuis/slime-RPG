@@ -51,7 +51,10 @@ type Context struct {
 	MaskedTexts     map[string]string            // ID do segmento -> texto mascarado
 	IsFullyResolved bool
 	Stats           Stats
-	cached          map[int]bool // índice em Segments -> resolvido pela memória
+	cached          map[int]bool     // índice em Segments -> resolvido pela memória
+	pending         map[string][]int // texto enviado ao tradutor -> índices em Segments
+	stored          map[int]bool     // índice em Segments -> já gravado por StoreFinished
+	storeErr        error            // primeira falha de gravação em StoreFinished
 }
 
 // NewContext cria um novo contexto de pipeline.
@@ -202,6 +205,7 @@ func (s *TranslationStep) Execute(ctx context.Context, pctx *Context) error {
 
 	var pendingIndices []int
 	var textsToTranslate []string
+	pctx.pending = make(map[string][]int)
 
 	for i, seg := range pctx.Segments {
 		if !seg.IsResolved() {
@@ -211,6 +215,7 @@ func (s *TranslationStep) Execute(ctx context.Context, pctx *Context) error {
 				maskedText = seg.Source()
 			}
 			textsToTranslate = append(textsToTranslate, maskedText)
+			pctx.pending[maskedText] = append(pctx.pending[maskedText], i)
 		}
 	}
 
@@ -254,24 +259,30 @@ func (s *UnmaskingStep) Execute(ctx context.Context, pctx *Context) error {
 	}
 
 	for i, seg := range pctx.Segments {
-		tokenMap, masked := pctx.TokenMaps[seg.ID()]
-		if !masked {
-			continue
-		}
-
-		unmasked, err := pctx.Masker.Unmask(seg.Target(), tokenMap)
+		unmasked, err := pctx.unmask(seg)
 		if errors.Is(err, masking.ErrMaskIntegrity) {
-			pctx.Segments[i] = seg.WithTarget(seg.Source())
 			pctx.Stats.Failed++
-			continue
+		} else if err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("segment %s failed unmasking: %w", seg.ID(), err)
-		}
-		pctx.Segments[i] = seg.WithTarget(unmasked)
+		pctx.Segments[i] = unmasked
 	}
 
 	return nil
+}
+
+// unmask restaura os códigos protegidos da tradução. Com ErrMaskIntegrity, o
+// segmento devolvido já está de volta ao texto original.
+func (pctx *Context) unmask(seg *model.Segment) (*model.Segment, error) {
+	tokenMap, masked := pctx.TokenMaps[seg.ID()]
+	if !masked {
+		return seg, nil
+	}
+	unmasked, err := pctx.Masker.Unmask(seg.Target(), tokenMap)
+	if err != nil {
+		return seg.WithTarget(seg.Source()), fmt.Errorf("segment %s failed unmasking: %w", seg.ID(), err)
+	}
+	return seg.WithTarget(unmasked), nil
 }
 
 // 6. FixingStep: Converte aspas tipográficas para ASCII em segmentos de script.
@@ -286,24 +297,29 @@ func (s *FixingStep) Execute(ctx context.Context, pctx *Context) error {
 		return nil
 	}
 
-	replacer := strings.NewReplacer(
-		"“", "\"",
-		"”", "\"",
-		"‘", "'",
-		"’", "'",
-	)
-
 	for i, seg := range pctx.Segments {
-		if !seg.IsResolved() || seg.Kind() != model.KindScript || seg.Target() == seg.Source() {
-			continue
-		}
-		fixed := replacer.Replace(seg.Target())
-		if fixed != seg.Target() {
-			pctx.Segments[i] = seg.WithTarget(fixed)
-		}
+		pctx.Segments[i] = fixQuotes(seg)
 	}
 
 	return nil
+}
+
+var asciiQuotes = strings.NewReplacer(
+	"“", "\"",
+	"”", "\"",
+	"‘", "'",
+	"’", "'",
+)
+
+func fixQuotes(seg *model.Segment) *model.Segment {
+	if !seg.IsResolved() || seg.Kind() != model.KindScript || seg.Target() == seg.Source() {
+		return seg
+	}
+	fixed := asciiQuotes.Replace(seg.Target())
+	if fixed == seg.Target() {
+		return seg
+	}
+	return seg.WithTarget(fixed)
 }
 
 // 7. CacheStoreStep: Persiste novos pares válidos no SQLite.
@@ -318,9 +334,9 @@ func (s *CacheStoreStep) Execute(ctx context.Context, pctx *Context) error {
 
 	var newEntries []memory.Entry
 	var cachedHashes []string
+	translated := 0
 	for i, seg := range pctx.Segments {
-		// Só grava se estiver resolvido, diferente do source e sem placeholder residual
-		if seg.IsResolved() && seg.Target() != seg.Source() && !strings.Contains(seg.Target(), "__XTOK_") {
+		if storable(seg) {
 			// Um acerto de cache pode ter vindo do glossário, de revisão humana ou de outro
 			// provedor: regravá-lo criaria uma cópia "machine" atribuída ao provedor atual,
 			// que o --switch-engine deixaria de ignorar. Só o vínculo com o jogo é mantido.
@@ -328,15 +344,10 @@ func (s *CacheStoreStep) Execute(ctx context.Context, pctx *Context) error {
 				cachedHashes = append(cachedHashes, memory.SourceHash(seg.Source()))
 				continue
 			}
-			newEntries = append(newEntries, memory.Entry{
-				SrcLang:    pctx.SrcLang,
-				TgtLang:    pctx.TgtLang,
-				SourceText: seg.Source(),
-				TargetText: seg.Target(),
-				Engine:     pctx.Engine,
-				Status:     memory.StatusMachine,
-				Game:       pctx.Game,
-			})
+			translated++
+			if !pctx.stored[i] {
+				newEntries = append(newEntries, pctx.entry(seg))
+			}
 		}
 	}
 
@@ -344,11 +355,74 @@ func (s *CacheStoreStep) Execute(ctx context.Context, pctx *Context) error {
 		if err := pctx.Memory.StoreBatch(ctx, newEntries); err != nil {
 			return fmt.Errorf("failed to store new pairs: %w", err)
 		}
-		pctx.Stats.Translated = len(newEntries)
 	}
+	pctx.Stats.Translated = translated
 	if err := pctx.Memory.LinkGameSegments(ctx, pctx.Game, cachedHashes); err != nil {
 		return fmt.Errorf("failed to link cached segments to game: %w", err)
 	}
 
+	return nil
+}
+
+// storable exige um segmento resolvido, diferente do original e sem placeholder residual.
+func storable(seg *model.Segment) bool {
+	return seg.IsResolved() && seg.Target() != seg.Source() && !strings.Contains(seg.Target(), "__XTOK_")
+}
+
+func (pctx *Context) entry(seg *model.Segment) memory.Entry {
+	return memory.Entry{
+		SrcLang:    pctx.SrcLang,
+		TgtLang:    pctx.TgtLang,
+		SourceText: seg.Source(),
+		TargetText: seg.Target(),
+		Engine:     pctx.Engine,
+		Status:     memory.StatusMachine,
+		Game:       pctx.Game,
+	}
+}
+
+// StoreFinished grava na memória um lote que o tradutor já respondeu, enquanto o
+// TranslationStep ainda espera os demais, com as mesmas regras dos passos
+// seguintes. texts são os textos como o tradutor os recebeu: mascarados, cada um
+// podendo valer por vários segmentos. Depois de uma falha não tenta mais gravar e
+// devolve o mesmo erro: com o banco travado, cada tentativa esperaria o
+// busy_timeout inteiro. O que não for gravado aqui fica para o CacheStoreStep.
+// Não pode ser chamado de forma concorrente.
+func (pctx *Context) StoreFinished(ctx context.Context, texts, translations []string) error {
+	if pctx.Memory == nil {
+		return nil
+	}
+	if pctx.storeErr != nil {
+		return pctx.storeErr
+	}
+
+	var entries []memory.Entry
+	var indices []int
+	for i, text := range texts {
+		for _, idx := range pctx.pending[text] {
+			seg, err := pctx.unmask(pctx.Segments[idx].WithTarget(translations[i]))
+			if err != nil {
+				continue
+			}
+			if seg = fixQuotes(seg); storable(seg) {
+				entries = append(entries, pctx.entry(seg))
+				indices = append(indices, idx)
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	if err := pctx.Memory.StoreBatch(ctx, entries); err != nil {
+		pctx.storeErr = fmt.Errorf("failed to store finished batch: %w", err)
+		return pctx.storeErr
+	}
+	if pctx.stored == nil {
+		pctx.stored = make(map[int]bool)
+	}
+	for _, idx := range indices {
+		pctx.stored[idx] = true
+	}
 	return nil
 }
