@@ -115,7 +115,8 @@ func healStaticIssues(webRoot, origWebRoot string, issues []Issue, emit func(str
 	var actions []HealAction
 	byFile := make(map[string][]Issue)
 	for _, it := range issues {
-		if it.Severity != SeverityError || it.File == "" {
+		// Num problema de runtime, File pode ser texto da própria página do jogo.
+		if it.Severity != SeverityError || !filepath.IsLocal(it.File) {
 			continue
 		}
 		byFile[it.File] = append(byFile[it.File], it)
