@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 type dictTranslator map[string]string
@@ -150,5 +152,37 @@ func TestFailedTranslationWritesNothingAndIsNotCounted(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("output directory was created or unreadable: %v", err)
+	}
+}
+
+func TestMessagesFollowTheInterfaceLanguage(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	in := t.TempDir()
+	write(t, filepath.Join(in, "a.txt"), "x")
+
+	for _, tc := range []struct {
+		lang                 i18n.Lang
+		start, done, failure string
+	}{
+		{i18n.PT, "Traduzindo 1 nomes", "Arquivos traduzidos: 1", "erro ao traduzir"},
+		{i18n.EN, "Translating 1 file names", "Files translated: 1", "failed to translate"},
+	} {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			i18n.Set(tc.lang)
+			var logs []string
+			if _, err := Process(t.Context(), dictTranslator{}, in, t.TempDir(), Options{
+				Log: func(msg string) { logs = append(logs, msg) },
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(logs) != 2 || !strings.HasPrefix(logs[0], tc.start) || !strings.HasPrefix(logs[1], tc.done) {
+				t.Errorf("mensagens = %q", logs)
+			}
+			_, err := Process(t.Context(), failingTranslator{}, in, t.TempDir(), Options{})
+			if !errors.Is(err, ErrTranslationFailed) || !strings.HasPrefix(err.Error(), tc.failure) {
+				t.Errorf("erro = %v", err)
+			}
+		})
 	}
 }

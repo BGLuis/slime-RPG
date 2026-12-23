@@ -80,7 +80,7 @@ func TestFilenamesProviderExitStatus(t *testing.T) {
 					t.Errorf("wrong success output: %v, stderr=%q", entries, stderr)
 				}
 			} else {
-				if len(entries) != 0 || strings.Contains(stdout, "Arquivos traduzidos:") {
+				if len(entries) != 0 || strings.Contains(stdout, "Files translated:") {
 					t.Errorf("failed translation was written or counted: %v, stdout=%q", entries, stdout)
 				}
 				if !strings.Contains(stderr, "Distinct names not translated: 1;") {
