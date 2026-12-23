@@ -105,7 +105,7 @@ func main() {
 		}
 		return
 	case modeTUI:
-		p := tea.NewProgram(tui.NewModel(o.input), tea.WithAltScreen())
+		p := tea.NewProgram(tui.NewModel(o.input), tea.WithAltScreen(), tea.WithFilter(tui.SignalFilter))
 		if _, err := p.Run(); err != nil {
 			fmt.Fprint(os.Stderr, i18n.T("err_tui_start", err))
 			os.Exit(1)
