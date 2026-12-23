@@ -136,3 +136,33 @@ func TestFilenamesTranslatorRejectsPartialResults(t *testing.T) {
 		t.Fatalf("partial filename translations = %v, error = %v", out, err)
 	}
 }
+
+type failingFilenameProvider struct{ err error }
+
+func (failingFilenameProvider) ID() string { return "fixture" }
+
+func (p failingFilenameProvider) TranslateBatch(context.Context, []string, string, string) ([]string, error) {
+	return nil, p.err
+}
+
+func TestFilenamesTranslatorReportsFailureCause(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	i18n.Set(i18n.EN)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"rate limit", provider.ErrRateLimited, "HTTP 429"},
+		{"outage", provider.ErrUnavailable, "The provider is unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := filenamesTranslator{engine: engine.New(failingFilenameProvider{tc.err}, engine.Options{MaxRetries: 1})}
+			_, err := tr.TranslateBatch(context.Background(), []string{"name"}, "en", "pt")
+			if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want the failure count and %q", err, tc.want)
+			}
+		})
+	}
+}

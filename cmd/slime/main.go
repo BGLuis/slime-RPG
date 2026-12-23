@@ -873,10 +873,18 @@ func (t filenamesTranslator) TranslateBatch(ctx context.Context, texts []string,
 	}
 	// O motor preserva o original em falhas recuperáveis. Não deixe essas
 	// cópias entrarem no resumo como traduções nem confunda nomes iguais com erro.
-	if failed := t.engine.Stats().Failed; failed > 0 {
-		return nil, errors.New(i18n.T("filenames_failed", failed))
+	stats := t.engine.Stats()
+	if stats.Failed == 0 {
+		return translated, nil
 	}
-	return translated, nil
+	msg := i18n.T("filenames_failed", stats.Failed)
+	switch {
+	case stats.RateLimited:
+		msg += "\n" + session.RunErrorText(job.ErrRateLimited)
+	case stats.CircuitOpen:
+		msg += "\n" + session.RunErrorText(provider.ErrCircuitBreakerOpen)
+	}
+	return nil, errors.New(msg)
 }
 
 // runFilenames equivale ao --mode filenames da versão Python. Sem -o, as cópias
