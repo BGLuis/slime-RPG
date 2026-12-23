@@ -172,9 +172,6 @@ func TestSharedObjectsKeepTheirContentAfterTranslation(t *testing.T) {
 	str := &RubyString{Value: "abc", RawBytes: []byte("abc"), Attributes: map[string]any{"encoding": int64(1)}, attrOrder: []string{"encoding"}}
 	item := &RubyObject{ClassName: "RPG::Item", Attributes: map[string]any{"@name": "Potion"}}
 	data := marshal(t, []any{item, array, array, hash, hash, str, str, item})
-	if links := bytes.Count(data, []byte{TypeLink}); links < 4 {
-		t.Fatalf("o arquivo de teste deveria ter 4 links, tem %d", links)
-	}
 
 	out, _ := translate(t, "Items.rvdata2", data, upper)
 	got := unmarshal(t, out).([]any)
@@ -182,6 +179,9 @@ func TestSharedObjectsKeepTheirContentAfterTranslation(t *testing.T) {
 		if !reflect.DeepEqual(got[i+1], want) {
 			t.Errorf("posição %d: %+v, esperava %+v", i+1, got[i+1], want)
 		}
+	}
+	if &got[1].([]any)[0] != &got[2].([]any)[0] || got[3] != got[4] || got[5] != got[6] {
+		t.Error("o array, o hash e a string compartilhados voltaram como cópias")
 	}
 	if name := got[7].(*RubyObject).Attributes["@name"]; got[0] != got[7] || textOf(name) != "TR:Potion" {
 		t.Errorf("o item compartilhado voltou com o nome %v", name)
