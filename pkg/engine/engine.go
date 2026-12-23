@@ -244,6 +244,9 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 			if len(out) == len(batch) {
 				return out, nil
 			}
+			if len(batch) == 1 {
+				break
+			}
 			return e.perItem(ctx, batch, srcLang, tgtLang)
 		}
 
@@ -283,30 +286,15 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 
 // perItem traduz um texto por requisição quando o provedor devolve um lote com
 // tamanho diferente do enviado, o que tornaria impossível alinhar as traduções.
+// Cada texto é um lote próprio, com as mesmas novas tentativas dos demais.
 func (e *Engine) perItem(ctx context.Context, batch []string, srcLang, tgtLang string) ([]string, error) {
-	out := make([]string, len(batch))
-	for i, text := range batch {
-		out[i] = text
-		if e.unavailable() {
-			e.failed.Add(1)
-			continue
-		}
-		e.requests.Add(1)
-		res, err := e.prov.TranslateBatch(ctx, []string{text}, srcLang, tgtLang)
-		switch {
-		case err == nil && len(res) == 1:
-			e.successes.Add(1)
-			out[i] = res[0]
-		case ctx.Err() != nil:
-			return nil, ctx.Err()
-		case errors.Is(err, provider.ErrAuthFailed):
+	out := make([]string, 0, len(batch))
+	for _, text := range batch {
+		res, err := e.runBatch(ctx, []string{text}, srcLang, tgtLang)
+		if err != nil {
 			return nil, err
-		default:
-			if errors.Is(err, provider.ErrRateLimited) && (e.opts.CanBypassRateLimit == nil || !e.opts.CanBypassRateLimit()) {
-				e.rateLimited.Store(true)
-			}
-			e.failed.Add(1)
 		}
+		out = append(out, res...)
 	}
 	return out, nil
 }
