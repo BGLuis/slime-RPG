@@ -11,6 +11,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
+	"github.com/BGLuis/slime-rpg/pkg/validator"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -24,6 +25,9 @@ type (
 	ProviderFactory = session.ProviderFactory
 	ProviderParams  = session.ProviderParams
 	MemoryOpener    = session.MemoryOpener
+
+	// Healer verifica o jogo e desfaz os trechos que o quebram; ver validator.Heal.
+	Healer = func(ctx context.Context, gameDir string, opts validator.Options, candidateFiles []string, logFn func(string)) (*validator.HealResult, error)
 )
 
 // Option personaliza as dependências do Model (os testes injetam provedor falso).
@@ -32,6 +36,20 @@ type Option func(*Model)
 func WithProviderFactory(f ProviderFactory) Option { return func(m *Model) { m.newProvider = f } }
 
 func WithMemoryOpener(f MemoryOpener) Option { return func(m *Model) { m.openMemory = f } }
+
+func WithHealer(f Healer) Option { return func(m *Model) { m.heal = f } }
+
+// SignalFilter faz SIGINT e SIGTERM valerem um ctrl+c. Sem ele o Bubble Tea
+// encerra sem passar pelo Update, no meio de uma troca de arquivos do jogo.
+func SignalFilter(model tea.Model, msg tea.Msg) tea.Msg {
+	switch msg.(type) {
+	case tea.QuitMsg, tea.InterruptMsg:
+		if m, ok := model.(*Model); ok && !m.quitting {
+			return tea.KeyMsg{Type: tea.KeyCtrlC}
+		}
+	}
+	return msg
+}
 
 type eventMsg struct {
 	ch  <-chan event.Envelope
@@ -47,6 +65,13 @@ type runDoneMsg struct {
 type correctionsMsg struct {
 	files int
 	err   error
+}
+
+// checkDoneMsg traz o resultado da verificação pedida na tela de resultado.
+type checkDoneMsg struct {
+	job *job.Job
+	res *validator.HealResult
+	err error
 }
 
 func (m *Model) memoryOnly() bool { return m.selectedProvider == len(providerIDs)-1 }
@@ -164,9 +189,9 @@ func (m *Model) handleEvent(msg eventMsg) tea.Cmd {
 	return nil
 }
 
-func (m *Model) handleRunDone(msg runDoneMsg) {
+func (m *Model) handleRunDone(msg runDoneMsg) tea.Cmd {
 	if msg.job != m.job {
-		return
+		return nil
 	}
 	m.snapshot = m.job.Snapshot()
 	m.runErr = msg.err
@@ -180,6 +205,7 @@ func (m *Model) handleRunDone(msg runDoneMsg) {
 	if m.view == ViewTranslating {
 		m.view = ViewResult
 	}
+	return m.leaveIfIdle()
 }
 
 // writeCorrections leva ao jogo as correções da revisão. O job enfileira as
@@ -219,27 +245,111 @@ func (m *Model) handleCorrections(msg correctionsMsg) tea.Cmd {
 	case msg.files > 0:
 		m.statusMsg = i18n.T("tui_review_written", msg.files)
 	}
-	if m.leaving && m.writing == 0 {
+	return m.leaveIfIdle()
+}
+
+// startCheck verifica o jogo traduzido em segundo plano, porque o navegador pode
+// levar minutos.
+func (m *Model) startCheck() tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelCheck = cancel
+	m.statusMsg = i18n.T("tui_check_running")
+	j, snap, heal := m.job, m.job.Snapshot(), m.heal
+	return func() tea.Msg {
+		res, err := heal(ctx, snap.GamePath, validator.Options{
+			OriginalDir: snap.BackupPath,
+			RunRuntime:  true,
+		}, nil, nil)
+		return checkDoneMsg{job: j, res: res, err: err}
+	}
+}
+
+func (m *Model) handleCheckDone(msg checkDoneMsg) tea.Cmd {
+	if msg.job != m.job {
+		return nil
+	}
+	m.cancelCheck()
+	m.cancelCheck = nil
+	if m.leaving {
+		return m.leaveIfIdle()
+	}
+	// Interrompida, a verificação deixa no jogo os consertos que já tinha concluído.
+	kept := ""
+	if msg.res != nil && len(msg.res.Actions) > 0 {
+		kept = i18n.T("tui_check_kept", len(msg.res.Actions))
+	}
+	if key := m.afterCheck; key != nil {
+		m.afterCheck = nil
+		_, cmd := m.updateResult(*key)
+		m.statusMsg = kept
+		return cmd
+	}
+	switch {
+	case msg.err != nil && kept != "":
+		m.statusMsg = kept + ": " + msg.err.Error()
+	case msg.err != nil:
+		m.statusMsg = msg.err.Error()
+	case msg.res.Report.HasErrors():
+		m.statusMsg = i18n.T("tui_check_err", msg.res.Report.ErrorCount(), msg.res.Report.Issues[0].Message)
+	case len(msg.res.Actions) > 0:
+		m.statusMsg = i18n.T("tui_check_healed", len(msg.res.Actions))
+	default:
+		m.statusMsg = i18n.T("tui_check_ok", msg.res.Report.WarningCount())
+	}
+	return nil
+}
+
+// busy diz se algo em segundo plano ainda usa os arquivos do jogo ou a memória.
+func (m *Model) busy() bool { return m.running() || m.writing > 0 || m.cancelCheck != nil }
+
+func (m *Model) running() bool { return m.job != nil && !m.finished }
+
+// leaveIfIdle conclui a saída pedida enquanto havia algo em andamento.
+func (m *Model) leaveIfIdle() tea.Cmd {
+	if m.leaving && !m.busy() {
 		return m.quit()
 	}
 	return nil
 }
 
-// quit encerra a TUI. Correções fora do jogo são gravadas antes, e só então a
-// memória é fechada.
+// quit encerra a TUI. O que estiver em andamento termina antes, correções fora
+// do jogo são gravadas, e só então a memória é fechada.
 func (m *Model) quit() tea.Cmd {
-	if m.unwritten || m.writing > 0 {
-		m.leaving = true
-		var cmd tea.Cmd
+	var cmd tea.Cmd
+	switch {
+	case m.running():
+		m.cancel()
+		m.statusMsg = i18n.T("tui_job_stopping")
+	case m.cancelCheck != nil:
+		m.cancelCheck()
+		m.statusMsg = i18n.T("tui_check_stopping")
+	case m.unwritten || m.writing > 0:
 		if m.unwritten {
 			cmd = m.writeCorrections()
 		}
 		m.statusMsg = i18n.T("tui_review_leaving")
-		return cmd
+	default:
+		m.stopJob()
+		m.quitting = true
+		return tea.Quit
 	}
-	m.stopJob()
-	m.quitting = true
-	return tea.Quit
+	m.leaving = true
+	return cmd
+}
+
+// insistOnQuit atende um novo ctrl+c durante a espera: desiste da gravação das
+// correções ou abandona o job. A verificação cancelada é sempre esperada, porque
+// está devolvendo os arquivos do jogo ao lugar.
+func (m *Model) insistOnQuit() tea.Cmd {
+	if m.writing > 0 {
+		m.cancelWrite()
+	}
+	if m.running() {
+		// A memória fica aberta: o Run abandonado ainda pode estar gravando nela.
+		m.quitting = true
+		return tea.Quit
+	}
+	return nil
 }
 
 // stopJob cancela o job em andamento e libera a memória; chamado ao sair ou trocar de jogo.

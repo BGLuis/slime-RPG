@@ -44,6 +44,7 @@ type Model struct {
 	gamePath    string
 	newProvider ProviderFactory
 	openMemory  MemoryOpener
+	heal        Healer
 	mem         *memory.TranslationMemory
 	cancel      context.CancelFunc
 	runErr      error
@@ -86,10 +87,14 @@ type Model struct {
 	writing            int  // gravações das correções em andamento
 	writeCtx           context.Context
 	cancelWrite        context.CancelFunc
-	leaving            bool // saindo assim que a gravação terminar
+
+	// Verificação da tela de resultado
+	cancelCheck context.CancelFunc // nil quando não há verificação em andamento
+	afterCheck  *tea.KeyMsg        // tecla que cancelou a verificação, atendida quando ela terminar
 
 	// Mensagens de status / rodapé
 	statusMsg string
+	leaving   bool // saindo assim que nada mais estiver em andamento
 	quitting  bool
 }
 
@@ -101,6 +106,7 @@ func NewModel(initialDir string, opts ...Option) *Model {
 	m := &Model{
 		newProvider:  session.NewProvider,
 		openMemory:   session.OpenMemory,
+		heal:         validator.Heal,
 		view:         ViewOpenGame,
 		width:        100,
 		height:       32,
@@ -159,16 +165,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case runDoneMsg:
-		m.handleRunDone(msg)
-		return m, nil
+		return m, m.handleRunDone(msg)
 
 	case correctionsMsg:
 		return m, m.handleCorrections(msg)
 
+	case checkDoneMsg:
+		return m, m.handleCheckDone(msg)
+
 	case tea.KeyMsg:
 		if m.leaving {
 			if msg.String() == "ctrl+c" {
-				m.cancelWrite()
+				return m, m.insistOnQuit()
 			}
 			return m, nil
 		}
@@ -504,6 +512,16 @@ func (m *Model) updateResult(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusMsg = i18n.T("tui_review_writing")
 		return m, nil
 	}
+	if k := msg.String(); m.cancelCheck != nil {
+		// Outro jogo e a revisão mexem nos arquivos que a verificação ainda pode
+		// estar trocando: só abrem depois que ela os devolve ao lugar.
+		if k == "n" || k == "r" {
+			m.cancelCheck()
+			m.afterCheck = &msg
+			m.statusMsg = i18n.T("tui_check_stopping")
+		}
+		return m, nil
+	}
 	switch msg.String() {
 	case "n":
 		m.stopJob()
@@ -521,20 +539,7 @@ func (m *Model) updateResult(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "v":
 		if m.job != nil && m.finished {
-			snap := m.job.Snapshot()
-			res, err := validator.Heal(context.Background(), snap.GamePath, validator.Options{
-				OriginalDir: snap.BackupPath,
-				RunRuntime:  true,
-			}, nil, nil)
-			if err != nil {
-				m.statusMsg = err.Error()
-			} else if res.Report.HasErrors() {
-				m.statusMsg = i18n.T("tui_check_err", res.Report.ErrorCount(), res.Report.Issues[0].Message)
-			} else if len(res.Actions) > 0 {
-				m.statusMsg = fmt.Sprintf("Auto-correção aplicada em %d arquivo(s); 0 erros.", len(res.Actions))
-			} else {
-				m.statusMsg = i18n.T("tui_check_ok", res.Report.WarningCount())
-			}
+			return m, m.startCheck()
 		}
 	}
 	return m, nil
