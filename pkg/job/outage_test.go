@@ -22,6 +22,7 @@ type outageProvider struct {
 	healthy     int
 	concurrency int
 	fail        []error
+	refused     string // se preenchido, só este texto falha
 
 	mu    sync.Mutex
 	calls int
@@ -39,7 +40,7 @@ func (p *outageProvider) TranslateBatch(_ context.Context, texts []string, _, _ 
 	call := p.calls
 	p.mu.Unlock()
 	time.Sleep(time.Second)
-	if failed := call - p.healthy; failed > 0 && len(p.fail) > 0 {
+	if failed := call - p.healthy; failed > 0 && len(p.fail) > 0 && (p.refused == "" || p.refused == texts[0]) {
 		if err := p.fail[min(failed, len(p.fail))-1]; err != nil {
 			return nil, err
 		}
@@ -129,9 +130,9 @@ func TestOutageWithRateLimitReportsRateLimit(t *testing.T) {
 	}
 }
 
-type proxiedProvider struct{ outageProvider }
+type proxiedProvider struct{ *outageProvider }
 
-func (*proxiedProvider) CanBypassRateLimit() bool { return true }
+func (proxiedProvider) CanBypassRateLimit() bool { return true }
 
 // Com os proxies ligados o 429 só derruba o job quando eles também falham. O erro
 // precisa citar o limite, e sem mandar ligar os proxies que já estão ligados.
@@ -139,21 +140,27 @@ func TestOutageAfterRateLimitWithProxies(t *testing.T) {
 	limited, down := provider.ErrRateLimited, provider.ErrUnavailable
 	for _, tc := range []struct {
 		name string
-		fail []error
+		prov *outageProvider
 		want error
 	}{
-		{"429 persistente", []error{limited}, ErrProxiesLimited},
-		{"proxies caem depois do 429", []error{limited, down}, ErrProxiesLimited},
-		{"429 superado antes da queda", []error{limited, nil, down}, provider.ErrCircuitBreakerOpen},
+		{"429 persistente", &outageProvider{concurrency: 1, fail: []error{limited}}, ErrProxiesLimited},
+		{"proxies caem depois do 429", &outageProvider{concurrency: 1, fail: []error{limited, down}}, ErrProxiesLimited},
+		{"429 superado antes da queda", &outageProvider{concurrency: 1, fail: []error{limited, nil, down}}, provider.ErrCircuitBreakerOpen},
+		// Os outros textos dão certo enquanto um esgota as tentativas: o arquivo dele
+		// fica parcial, mas o provedor está no ar.
+		{"429 em um só texto", &outageProvider{concurrency: 2, fail: []error{limited}, refused: "こんにちは"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prov := &proxiedProvider{outageProvider{concurrency: 1, fail: tc.fail}}
+			prov := proxiedProvider{tc.prov}
 			snap, err := outageRun(t, baseConfig(writeGame(t)), prov)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("esperava %v, obteve %v", tc.want, err)
 			}
-			if limited := tc.want == ErrProxiesLimited; snap.RateLimited != limited || snap.ExitCode != 1 {
+			if limited := tc.want == ErrProxiesLimited; snap.RateLimited != limited || (snap.ExitCode == 1) != (tc.want != nil) {
 				t.Errorf("snapshot = %+v", snap)
+			}
+			if partial := slices.ContainsFunc(snap.Files, func(f FileProgress) bool { return f.Status == event.StatusPartial }); !partial {
+				t.Errorf("nenhum arquivo parcial: %+v", snap.Files)
 			}
 		})
 	}

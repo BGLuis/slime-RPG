@@ -247,7 +247,7 @@ func TestCountMismatchFallsBackPerItem(t *testing.T) {
 }
 
 // O fallback item a item segue as regras dos lotes: o 429 contornável é tentado de
-// novo, e só o texto que continua recusado fica sem tradução.
+// novo.
 func TestPerItemFallbackRetriesRateLimit(t *testing.T) {
 	var limited atomic.Int32
 	p := &fakeProvider{
@@ -280,7 +280,10 @@ func TestPerItemFallbackRetriesRateLimit(t *testing.T) {
 	}
 }
 
-func TestPerItemFallbackReportsPersistentRateLimit(t *testing.T) {
+// O texto que esgota as tentativas sem nenhum sucesso nesse meio-tempo abre o
+// circuito, como em qualquer lote: numa queda, insistir em cada um dos seguintes
+// levaria minutos.
+func TestPerItemFallbackStopsAtPersistentRateLimit(t *testing.T) {
 	p := &fakeProvider{
 		caps: provider.Capabilities{MaxChars: 5000, Concurrency: 1},
 		translate: func(texts []string) ([]string, error) {
@@ -295,15 +298,15 @@ func TestPerItemFallbackReportsPersistentRateLimit(t *testing.T) {
 	}
 	e := newTestEngine(p, Options{CanBypassRateLimit: func() bool { return true }})
 
-	got, err := e.TranslateBatch(context.Background(), []string{"a", "b"}, "ja", "pt")
+	got, err := e.TranslateBatch(context.Background(), []string{"a", "b", "c"}, "ja", "pt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"pt:a", "b"}; !slices.Equal(got, want) {
+	if want := []string{"pt:a", "b", "c"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, esperava %q", got, want)
 	}
-	if s := e.Stats(); s.Failed != 1 || !s.Throttled {
-		t.Errorf("stats = %+v, esperava 1 falha por 429", s)
+	if s := e.Stats(); s.Failed != 2 || !s.Throttled || !s.CircuitOpen || p.callCount() != 7 {
+		t.Errorf("stats = %+v, %d chamadas; esperava o lote, a e 5 tentativas de b", s, p.callCount())
 	}
 }
 
