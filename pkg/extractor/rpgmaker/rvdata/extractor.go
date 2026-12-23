@@ -169,28 +169,33 @@ func visit(node any, path string, fn func(slot)) {
 		}
 	case *RubyHash:
 		type entry struct {
-			label string
-			value any
+			label, id string
+			value     any
 		}
 		entries := make([]entry, len(v.Pairs))
 		for i, p := range v.Pairs {
-			entries[i] = entry{keyLabel(p.Key, i), p.Value}
+			// Chaves diferentes podem ter o mesmo texto, como 1 e "1", e a posição não se repete.
+			id := fmt.Sprintf("#%d", i)
+			if n, ok := intVal(p.Key); ok {
+				id = fmt.Sprint(n)
+			}
+			entries[i] = entry{keyLabel(p.Key, i), id, p.Value}
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].label < entries[j].label })
 		for _, e := range entries {
-			visit(e.value, path+"/"+e.label, fn)
+			visit(e.value, path+"/"+e.id, fn)
 		}
 	}
 }
 
-// keyLabel identifica a chave no ID do segmento. Um objeto é identificado pela
-// posição: formatado, ele traria endereços de memória, que mudam a cada leitura.
+// keyLabel dá a ordem de visita das chaves. Um objeto é ordenado pela posição:
+// formatado, ele traria endereços de memória, que mudam a cada leitura.
 func keyLabel(k any, pos int) string {
 	switch v := k.(type) {
 	case *RubyString:
 		return v.Value
 	case *RubyObject:
-		return fmt.Sprintf("#%d", pos)
+		return fmt.Sprintf("#%09d", pos)
 	}
 	return fmt.Sprint(k)
 }

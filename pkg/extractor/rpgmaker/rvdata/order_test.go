@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -178,5 +179,66 @@ func TestHashWithObjectKeyIsTranslated(t *testing.T) {
 	item := unmarshal(t, out).(*RubyHash).Pairs[0].Value.(*RubyObject)
 	if got := textOf(item.Attributes["@name"]); got != "TR:Potion" {
 		t.Errorf("o nome voltou como %q", got)
+	}
+}
+
+// Com o mesmo ID, os trechos de um texto seriam aplicados no outro, mais curto, e
+// o corte fora dos limites encerraria o programa.
+func TestKeysThatLookAlikeKeepTheirOwnTexts(t *testing.T) {
+	const (
+		short = "o:\x0eRPG::Item\x06:\x0a@nameI\"\x07AB\x06:\x06ET"
+		long  = "o;\x00\x06;\x06I\"\x13Long name here\x06;\x07T"
+	)
+	for name, tc := range map[string]struct{ first, second string }{
+		"número e texto":  {"i\x06", "\"\x061"},
+		"número e float":  {"i\x06", "f\x061"},
+		"objeto e texto":  {"o:\x08Foo\x00", "\"\x07#0"},
+		"símbolo e texto": {":\x06a", "\"\x07:a"},
+	} {
+		// Os símbolos da chave vêm antes dos do item e deslocam os symlinks dele.
+		second := long
+		if strings.Contains(tc.first, ":") {
+			second = "o;\x06\x06;\x07I\"\x13Long name here\x06;\x08T"
+		}
+		data := "\x04\x08{\x07" + tc.first + short + tc.second + second
+		out, _ := translate(t, "Items.rvdata2", []byte(data), upper)
+		pairs := unmarshal(t, out).(*RubyHash).Pairs
+		for i, want := range []string{"TR:AB", "TR:Long name here"} {
+			if got := textOf(pairs[i].Value.(*RubyObject).Attributes["@name"]); got != want {
+				t.Errorf("%s: o nome %d voltou como %q, esperava %q", name, i, got, want)
+			}
+		}
+	}
+}
+
+// O ID aparece nos avisos ao usuário, e o número da chave diz qual é o evento.
+func TestIntegerKeysAppearInTheSegmentID(t *testing.T) {
+	const infos = "\x04\x08{\x07i\x08o:\x11RPG::MapInfo\x06:\x0a@nameI\"\x06B\x06:\x06ETi\x06o;\x00\x06;\x06I\"\x06A\x06;\x07T"
+	segs, err := NewExtractor().Extract("MapInfos.rvdata2", []byte(infos), "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range segs {
+		ids = append(ids, s.ID())
+	}
+	if want := []string{"MapInfos.rvdata2#/1/@name", "MapInfos.rvdata2#/3/@name"}; !slices.Equal(ids, want) {
+		t.Errorf("IDs %q, esperava %q", ids, want)
+	}
+}
+
+func TestObjectKeysAreExtractedInFileOrder(t *testing.T) {
+	hash := &RubyHash{}
+	var want []string
+	for i := range 12 {
+		name := fmt.Sprint("Map ", i)
+		want = append(want, name)
+		hash.Pairs = append(hash.Pairs, RubyPair{
+			Key:   &RubyObject{ClassName: fmt.Sprintf("Key%c", 'Z'-i)},
+			Value: &RubyObject{ClassName: "RPG::MapInfo", Attributes: map[string]any{"@name": name}},
+		})
+	}
+	if _, srcs := translate(t, "MapInfos.rvdata2", marshal(t, hash), upper); !slices.Equal(srcs, want) {
+		t.Errorf("extraiu %q, esperava a ordem do arquivo", srcs)
 	}
 }
