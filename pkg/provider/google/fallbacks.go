@@ -92,8 +92,8 @@ func (g *GoogleTranslator) translateRaw(ctx context.Context, text, srcLang, tgtL
 		return "", ctx.Err()
 	}
 	errs = append(errs, err)
-	// Com o IP direto em cooldown só os proxies são usados, e a falha deles esconderia
-	// que a causa ainda é o 429.
+	// Com o IP direto em cooldown as requisições vão pelos proxies, se houver algum, e
+	// a falha deles esconderia que a causa ainda é o 429.
 	if g.proxyManager.DirectBlocked() {
 		errs = append(errs, provider.ErrRateLimited)
 	}
