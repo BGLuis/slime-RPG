@@ -11,6 +11,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -262,17 +263,22 @@ func TestViewsFitTerminalWidth(t *testing.T) {
 	}
 }
 
-// A mensagem termina com o que conferir; cortada em 80 colunas, perderia isso.
+// A mensagem termina com o que fazer; cortada na largura do terminal, perderia isso.
 func TestResultShowsWholeProviderFailure(t *testing.T) {
 	lang := i18n.Current()
 	t.Cleanup(func() { i18n.Set(lang) })
 	for _, l := range i18n.Supported {
 		i18n.Set(l)
-		m := NewModel(t.TempDir())
-		m.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
-		m.view, m.runErr = ViewResult, provider.ErrCircuitBreakerOpen
-		if out := ansi.Strip(m.View()); !strings.Contains(out, i18n.T("tui_run_failing")) {
-			t.Errorf("%s: mensagem cortada:\n%s", l, out)
+		for _, runErr := range []error{provider.ErrCircuitBreakerOpen, job.ErrRateLimited, job.ErrProxiesLimited} {
+			for _, width := range []int{minContentWidth, 80} {
+				m := NewModel(t.TempDir())
+				m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+				m.view, m.runErr = ViewResult, runErr
+				out := ansi.Strip(m.View())
+				if !strings.Contains(strings.Join(strings.Fields(out), " "), session.RunErrorText(runErr)) {
+					t.Errorf("%s, %d colunas: mensagem cortada:\n%s", l, width, out)
+				}
+			}
 		}
 	}
 }

@@ -110,7 +110,11 @@ func (m *Model) renderResult() string {
 	}
 	lines := []string{theme.StyleHeader.Render(title)}
 	if m.runErr != nil {
-		lines = append(lines, theme.StyleTagError.Render(theme.SymCross+" "+truncate(session.RunErrorText(m.runErr), w-4)))
+		mark := theme.SymCross + " "
+		for _, l := range wrapJoin(strings.Fields(session.RunErrorText(m.runErr)), " ", w-4) {
+			lines = append(lines, theme.StyleTagError.Render(mark+truncate(l, w-4)))
+			mark = "  "
+		}
 	} else {
 		lines = append(lines, i18n.T("tui_result_done", snap.GameName, snap.Duration.Round(10_000_000)))
 	}
