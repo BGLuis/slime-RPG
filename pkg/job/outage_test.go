@@ -196,3 +196,24 @@ func TestOutageLongAfterRateLimitDoesNotBlameIt(t *testing.T) {
 		t.Errorf("err = %v, RateLimited = %v", err, snap.RateLimited)
 	}
 }
+
+// Quem abre o circuito pode ser outro lote, enquanto o que recebeu o 429 ainda espera
+// a vez de tentar de novo.
+func TestOutageOpenedByAnotherBatchStillNamesRateLimit(t *testing.T) {
+	lines := interruptedLines(2)
+	game, _ := interruptedGame(t, lines)
+	limited := false
+	answer := func(_ context.Context, _ int, text string) (string, error) {
+		if text == lines[0] && !limited {
+			limited = true
+			time.Sleep(5 * time.Second)
+			return "", provider.ErrRateLimited
+		}
+		time.Sleep(time.Second)
+		return "", provider.ErrUnavailable
+	}
+	snap, err := outageRun(t, baseConfig(game), proxiedProvider{&interruptedProvider{concurrency: 2, answer: answer}})
+	if !errors.Is(err, ErrProxiesLimited) || !snap.RateLimited {
+		t.Errorf("err = %v, RateLimited = %v", err, snap.RateLimited)
+	}
+}
