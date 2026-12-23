@@ -176,6 +176,7 @@ EXAMPLES:
 	"tm_migrate_done":     "%d files, %d entries imported into %s\n",
 	"tm_migrate_skip":     "Skipped (null translation): %d; with source == target: %d\n",
 	"filenames_failed":    "Distinct names not translated: %d; no output files were written",
+	"filenames_no_answer": "No request to the provider succeeded: check that it is reachable and, with Ollama, that the model is downloaded",
 	"filenames_kept":      "Originals kept: %d\n",
 	"list_extractors":     "Available extractors:",
 	"list_translators":    "Available translators:",

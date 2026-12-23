@@ -155,7 +155,7 @@ func TestFilenamesTranslatorReportsFailureCause(t *testing.T) {
 		want string
 	}{
 		{"rate limit", provider.ErrRateLimited, "HTTP 429"},
-		{"outage", provider.ErrUnavailable, "The provider is unavailable"},
+		{"no answer", provider.ErrUnavailable, "No request to the provider succeeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := filenamesTranslator{engine: engine.New(failingFilenameProvider{tc.err}, engine.Options{MaxRetries: 1})}
@@ -191,7 +191,7 @@ func TestFilenamesTranslatorDoesNotBlameOutageForRefusedName(t *testing.T) {
 	if !eng.Stats().CircuitOpen {
 		t.Fatal("the refused name did not open the circuit, so this test proves nothing")
 	}
-	if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || strings.Contains(err.Error(), "unavailable") {
+	if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || strings.Contains(err.Error(), "No request") {
 		t.Fatalf("error = %v, want only the failure count", err)
 	}
 }

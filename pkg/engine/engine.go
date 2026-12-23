@@ -49,7 +49,7 @@ type Options struct {
 // Stats resume a última execução.
 type Stats struct {
 	Requests    int  // chamadas feitas ao provedor
-	Successes   int  // chamadas que o provedor respondeu sem erro
+	Successes   int  // sucessos que o circuito considera; 0 = nenhuma chamada voltou sem erro
 	Failed      int  // textos devolvidos sem tradução após esgotar as tentativas
 	RateLimited bool // o provedor bloqueou o IP e não havia como contornar
 	CircuitOpen bool // falhas consecutivas desligaram o provedor
