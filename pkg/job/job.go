@@ -15,6 +15,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/engine"
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/model"
@@ -207,7 +208,7 @@ func (j *Job) Snapshot() Snapshot {
 		}
 	}
 
-	gameName := "Jogo"
+	gameName := i18n.T("job_game")
 	engineName := "Desconhecido"
 	if j.detection != nil {
 		gameName = j.detection.GameName
@@ -331,7 +332,7 @@ func (j *Job) Pause() {
 	j.resumeChan = make(chan struct{})
 	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 		Phase:   event.PhaseTranslating,
-		Message: "Pausado pelo usuário",
+		Message: i18n.T("job_paused"),
 	})
 }
 
@@ -350,7 +351,7 @@ func (j *Job) Resume() {
 	}
 	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 		Phase:   event.PhaseTranslating,
-		Message: "Retomado",
+		Message: i18n.T("job_resumed"),
 	})
 }
 
@@ -482,7 +483,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		j.finish(err)
 	}()
 
-	j.setPhase(event.PhasePrescan, "Varrendo arquivos")
+	j.setPhase(event.PhasePrescan, i18n.T("job_scanning"))
 
 	det, plan, err := j.prepare()
 	if err != nil {
@@ -502,7 +503,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 
 	backupDir := ""
 	if j.cfg.BackupEnabled {
-		j.setPhase(event.PhasePrescan, "Criando backup dos arquivos originais...")
+		j.setPhase(event.PhasePrescan, i18n.T("job_backup"))
 		backupDir = j.backupDirFor(plan)
 		if _, err := ws.EnsureBackup(backupDir, plan.BackupByCopy); err != nil {
 			return fmt.Errorf("failed to create backup at %s: %w", backupDir, err)
@@ -520,19 +521,19 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		}
 	}
 
-	j.setPhase(event.PhasePrescan, "Extraindo textos...")
+	j.setPhase(event.PhasePrescan, i18n.T("job_extracting"))
 	extracted := j.extractAll(ctx, ws.InputDir(), backupDir, files)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	j.setPhase(event.PhaseTranslating, "Consultando Memória de Tradução...")
+	j.setPhase(event.PhaseTranslating, i18n.T("job_memory_lookup"))
 	translations, cached, eng, err := j.translate(ctx, plan, det, extracted)
 	if err != nil {
 		return err
 	}
 
-	j.setPhase(event.PhaseCommitting, "Preparando arquivos traduzidos...")
+	j.setPhase(event.PhaseCommitting, i18n.T("job_preparing"))
 	statuses := j.inject(ws, extracted, translations, cached)
 	j.repack(plan, ws)
 
@@ -540,17 +541,17 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		return ErrReviewRejected
 	}
 
-	j.setPhase(event.PhaseCommitting, "Gravando arquivos na pasta de destino...")
+	j.setPhase(event.PhaseCommitting, i18n.T("job_writing"))
 	if _, err := ws.Commit(); err != nil {
 		return fmt.Errorf("failed to commit translated files: %w", err)
 	}
 	j.keepOriginals(ws, plan, extracted, cached)
 
-	j.setPhase(event.PhaseCommitting, "Atualizando metadado (.slime/meta.json)...")
+	j.setPhase(event.PhaseCommitting, i18n.T("job_metadata"))
 	j.recordMetadata(ws, plan, det, backupDir, statuses)
 
 	if j.cfg.ValidateRuntime {
-		j.setPhase(event.PhaseCommitting, "Executando verificação pós-tradução e auto-correção...")
+		j.setPhase(event.PhaseCommitting, i18n.T("job_check"))
 		var candidates []string
 		for _, f := range files {
 			candidates = append(candidates, f.Rel)
@@ -559,7 +560,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		if checkErr != nil {
 			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 				Phase:   event.PhaseCommitting,
-				Message: "Aviso: verificação pós-tradução falhou: " + checkErr.Error(),
+				Message: i18n.T("job_check_fail", checkErr),
 			})
 		} else if broken != nil {
 			return broken
@@ -605,7 +606,7 @@ func (j *Job) postCheck(ctx context.Context, ws *workspace.Workspace, plan *form
 		return nil, nil, err
 	}
 	if res.Report.HasErrors() && !onlyPreexistingRuntimeErrors(ctx, backupDir, res.Report) {
-		broken = fmt.Errorf("verificação pós-tradução encontrou %d erro(s) (ex.: %s)", res.Report.ErrorCount(), res.Report.Issues[0].Message)
+		broken = errors.New(i18n.T("job_check_errors", res.Report.ErrorCount(), res.Report.Issues[0].Message))
 	}
 	return reverted, broken, nil
 }
@@ -646,7 +647,7 @@ func (j *Job) incrementalFiles(plan *formats.Plan, outputDir, backupDir string) 
 	if meta == nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhasePrescan,
-			Message: "Nenhum .slime/meta.json encontrado: executando tradução completa",
+			Message: i18n.T("job_no_metadata"),
 		})
 		return plan.Files
 	}
@@ -688,7 +689,7 @@ func (j *Job) initFiles(files []formats.File) {
 	j.files = make([]FileProgress, len(files))
 	j.fileIndex = make(map[string]int, len(files))
 	for i, f := range files {
-		j.files[i] = FileProgress{Path: f.Rel, Status: event.StatusWaiting, Message: "Na fila de processamento..."}
+		j.files[i] = FileProgress{Path: f.Rel, Status: event.StatusWaiting, Message: i18n.T("job_file_queued")}
 		j.fileIndex[f.Rel] = i
 	}
 }
@@ -710,7 +711,7 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 			defer func() { <-sem }()
 			ef := &extractedFile{file: f}
 			out[i] = ef
-			j.updateFile(f.Rel, event.StatusProcessing, "Extraindo textos...", 0, 0)
+			j.updateFile(f.Rel, event.StatusProcessing, i18n.T("job_extracting"), 0, 0)
 			if f.Read != nil {
 				ef.data, ef.err = f.Read()
 				if ef.err == nil {
@@ -723,9 +724,9 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 				ef.segments, ef.err = f.Format.Extract(f.Rel, ef.data, j.cfg.SourceLang, j.cfg.TargetLang)
 			}
 			if ef.err != nil {
-				j.updateFile(f.Rel, event.StatusError, "Erro na extração: "+ef.err.Error(), 0, 0)
+				j.updateFile(f.Rel, event.StatusError, i18n.T("job_file_extract_fail", ef.err), 0, 0)
 			} else {
-				j.updateFile(f.Rel, event.StatusWaiting, fmt.Sprintf("%d texto(s) extraído(s)", len(ef.segments)), 0, len(ef.segments))
+				j.updateFile(f.Rel, event.StatusWaiting, i18n.T("job_file_extracted", len(ef.segments)), 0, len(ef.segments))
 			}
 		}()
 	}
@@ -845,7 +846,7 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 				j.bus.PublishEvent(event.EventProviderThrottled, event.ProviderThrottledEvent{
 					Provider:       j.cfg.ProviderName,
 					CanEnableProxy: !bypass(),
-					Message:        "O provedor limitou as requisições (HTTP 429)",
+					Message:        i18n.T("job_throttled"),
 				})
 			})
 		},
@@ -900,9 +901,9 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 
 	uncachedUnique := len(unique) - len(cachedUnique)
 	if uncachedUnique > 0 {
-		j.setPhase(event.PhaseTranslating, fmt.Sprintf("Traduzindo %d texto(s) único(s)...", uncachedUnique))
+		j.setPhase(event.PhaseTranslating, i18n.T("job_translating", uncachedUnique))
 	} else {
-		j.setPhase(event.PhaseTranslating, "Aplicando Memória de Tradução...")
+		j.setPhase(event.PhaseTranslating, i18n.T("job_memory_apply"))
 	}
 
 	rest := pipeline.NewPipeline(
@@ -920,7 +921,7 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 	}
 
 	if j.mem != nil && uncachedUnique > 0 {
-		j.setPhase(event.PhaseTranslating, "Salvando na Memória de Tradução...")
+		j.setPhase(event.PhaseTranslating, i18n.T("job_memory_save"))
 	}
 	if err := pipeline.NewPipeline(&pipeline.CacheStoreStep{}).Execute(ctx, pctx); err != nil {
 		return nil, nil, eng, err
@@ -997,21 +998,21 @@ func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, trans
 			}
 			if !ws.IsInPlace() || rewritten {
 				if err := writeProcess(ws, rel, data); err != nil {
-					j.updateFile(rel, event.StatusError, "Erro ao salvar arquivo: "+err.Error(), 0, 0)
+					j.updateFile(rel, event.StatusError, i18n.T("job_file_save_fail", err), 0, 0)
 					continue
 				}
 			}
 			if rewritten {
 				statuses[rel] = metadata.StatusSuccess
-				msg := "Fonte do jogo substituída"
+				msg := i18n.T("job_file_font")
 				if strings.EqualFold(filepath.Base(rel), "plugins.js") {
-					msg = "Idioma registrado no plugin"
+					msg = i18n.T("job_file_language")
 				}
 				j.updateFile(rel, event.StatusSuccess, msg, 0, 0)
 				continue
 			}
 			statuses[rel] = metadata.StatusUnchanged
-			j.updateFile(rel, event.StatusIgnore, "Sem textos para traduzir", 0, 0)
+			j.updateFile(rel, event.StatusIgnore, i18n.T("job_file_no_texts"), 0, 0)
 			continue
 		}
 
@@ -1042,7 +1043,7 @@ func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, trans
 		for _, w := range guardWarnings {
 			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 				Phase:   event.PhaseCommitting,
-				Message: "Proteção pré-injeção: " + w,
+				Message: i18n.T("job_guard", w),
 			})
 		}
 		all = append(all, resolved...)
@@ -1052,7 +1053,7 @@ func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, trans
 			err = writeProcess(ws, rel, out)
 		}
 		if err != nil {
-			j.updateFile(rel, event.StatusError, "Erro ao salvar arquivo: "+err.Error(), 0, len(resolved))
+			j.updateFile(rel, event.StatusError, i18n.T("job_file_save_fail", err), 0, len(resolved))
 			continue
 		}
 
@@ -1060,13 +1061,13 @@ func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, trans
 		switch {
 		case missing > 0:
 			statuses[rel] = metadata.StatusPartial
-			j.updateFile(rel, event.StatusPartial, fmt.Sprintf("Tradução parcial (%d/%d)", total-missing, total), total-missing, total)
+			j.updateFile(rel, event.StatusPartial, i18n.T("job_file_partial", total-missing, total), total-missing, total)
 		case allCached:
 			statuses[rel] = metadata.StatusSuccess
-			j.updateFile(rel, event.StatusCached, "Resolvido pela Memória de Tradução", total, total)
+			j.updateFile(rel, event.StatusCached, i18n.T("job_file_cached"), total, total)
 		default:
 			statuses[rel] = metadata.StatusSuccess
-			j.updateFile(rel, event.StatusSuccess, "Processado com sucesso", total, total)
+			j.updateFile(rel, event.StatusSuccess, i18n.T("job_file_done"), total, total)
 		}
 	}
 
@@ -1091,7 +1092,7 @@ func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) error {
 	if rebuildErr != nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhaseCommitting,
-			Message: "Aviso: não foi possível regravar um contêiner (.wolf, .pck): " + rebuildErr.Error(),
+			Message: i18n.T("job_rebuild_fail", rebuildErr),
 		})
 	}
 	rel, err := plan.Repack(ws.ProcessDir())
@@ -1101,7 +1102,7 @@ func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) error {
 	_ = os.Remove(filepath.Join(ws.ProcessDir(), filepath.FromSlash(rel)))
 	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 		Phase:   event.PhaseCommitting,
-		Message: "Aviso: não foi possível reempacotar " + rel + ": " + err.Error(),
+		Message: i18n.T("job_repack_fail", rel, err),
 	})
 	return errors.Join(rebuildErr, err)
 }
@@ -1149,7 +1150,7 @@ func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *d
 	if err != nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhaseCommitting,
-			Message: "Aviso: não foi possível gravar o metadado do jogo: " + err.Error(),
+			Message: i18n.T("job_metadata_fail", err),
 		})
 		return
 	}
@@ -1223,9 +1224,9 @@ func (j *Job) finish(runErr error) {
 	summary.ExitCode = j.exitCode
 	j.mu.Unlock()
 
-	msg := "Concluído"
+	msg := i18n.T("job_finished")
 	if runErr != nil {
-		msg = "Interrompido: " + runErr.Error()
+		msg = i18n.T("job_interrupted", runErr)
 	}
 	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{Phase: event.PhaseFinished, Message: msg})
 	j.bus.PublishEvent(event.EventJobFinished, summary)
