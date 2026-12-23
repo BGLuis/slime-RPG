@@ -160,9 +160,38 @@ func TestFilenamesTranslatorReportsFailureCause(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := filenamesTranslator{engine: engine.New(failingFilenameProvider{tc.err}, engine.Options{MaxRetries: 1})}
 			_, err := tr.TranslateBatch(context.Background(), []string{"name"}, "en", "pt")
-			if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want the failure count and %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "VPN") {
+				t.Fatalf("error = %v, want the failure count and %q, without proxy advice", err, tc.want)
 			}
 		})
+	}
+}
+
+type refusingFilenameProvider struct{}
+
+func (refusingFilenameProvider) ID() string { return "fixture" }
+
+func (refusingFilenameProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{MaxItems: 1, Concurrency: 1}
+}
+
+func (refusingFilenameProvider) TranslateBatch(_ context.Context, texts []string, _, _ string) ([]string, error) {
+	if texts[0] == "refused" {
+		return nil, provider.ErrUnavailable
+	}
+	return []string{"translated"}, nil
+}
+
+func TestFilenamesTranslatorDoesNotBlameOutageForRefusedName(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	i18n.Set(i18n.EN)
+	eng := engine.New(refusingFilenameProvider{}, engine.Options{MaxRetries: 1})
+	_, err := filenamesTranslator{engine: eng}.TranslateBatch(context.Background(), []string{"accepted", "refused"}, "en", "pt")
+	if !eng.Stats().CircuitOpen {
+		t.Fatal("the refused name did not open the circuit, so this test proves nothing")
+	}
+	if err == nil || !strings.Contains(err.Error(), "Distinct names not translated: 1;") || strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("error = %v, want only the failure count", err)
 	}
 }

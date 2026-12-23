@@ -49,6 +49,7 @@ type Options struct {
 // Stats resume a última execução.
 type Stats struct {
 	Requests    int  // chamadas feitas ao provedor
+	Successes   int  // chamadas que o provedor respondeu sem erro
 	Failed      int  // textos devolvidos sem tradução após esgotar as tentativas
 	RateLimited bool // o provedor bloqueou o IP e não havia como contornar
 	CircuitOpen bool // falhas consecutivas desligaram o provedor
@@ -85,6 +86,7 @@ func New(p provider.Provider, opts Options) *Engine {
 func (e *Engine) Stats() Stats {
 	return Stats{
 		Requests:    int(e.requests.Load()),
+		Successes:   int(e.successes.Load()),
 		Failed:      int(e.failed.Load()),
 		RateLimited: e.rateLimited.Load(),
 		CircuitOpen: e.circuitOpen.Load(),

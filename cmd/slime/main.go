@@ -882,8 +882,9 @@ func (t filenamesTranslator) TranslateBatch(ctx context.Context, texts []string,
 	msg := i18n.T("filenames_failed", stats.Failed)
 	switch {
 	case stats.RateLimited:
-		msg += "\n" + session.RunErrorText(job.ErrRateLimited)
-	case stats.CircuitOpen:
+		msg += "\n" + i18n.T("job_throttled")
+	// Um único nome recusado também abre o circuito, mesmo com o provedor no ar.
+	case stats.CircuitOpen && stats.Successes == 0:
 		msg += "\n" + session.RunErrorText(provider.ErrCircuitBreakerOpen)
 	}
 	return nil, errors.New(msg)
