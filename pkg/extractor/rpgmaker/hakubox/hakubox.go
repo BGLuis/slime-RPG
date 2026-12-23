@@ -694,7 +694,8 @@ func parseHakuboxPlugin(data []byte) ([]LanguageEntry, string, bool) {
 		var langs []LanguageEntry
 		for _, item := range rawItems {
 			var entry LanguageEntry
-			if json.Unmarshal([]byte(item), &entry) == nil && entry.Code != "" {
+			// O código entra no caminho dos arquivos gravados.
+			if json.Unmarshal([]byte(item), &entry) == nil && entry.Code != "" && !strings.ContainsAny(entry.Code, `/\`) {
 				langs = append(langs, entry)
 			}
 		}

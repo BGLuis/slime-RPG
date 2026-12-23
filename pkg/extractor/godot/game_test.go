@@ -2,6 +2,7 @@ package godot
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,5 +113,35 @@ func TestSampleTextTakesEveryFile(t *testing.T) {
 	root, _ := newGame(t)
 	if s := SampleText(root, 1<<10); !bytes.Contains([]byte(s), []byte("遠い昔")) {
 		t.Fatalf("a amostra precisa chegar aos arquivos de texto, não só aos de tiles: %q", s)
+	}
+}
+
+// O caminho de cada entrada vira o destino da tradução e do backup: um pacote
+// malicioso não pode escolher um arquivo fora do jogo.
+func TestOpenGameRefusesEntriesOutsideTheGame(t *testing.T) {
+	open := func(path string) error {
+		root := t.TempDir()
+		pck := godottest.Pack(0,
+			godottest.File{Path: "data/story.json", Data: []byte(`{"text":"遠い昔。"}`)},
+			godottest.File{Path: path, Data: []byte(`{"text":"遠い昔。"}`)},
+		)
+		if err := os.WriteFile(filepath.Join(root, "Game.pck"), pck, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		g, err := OpenGame(root, NewExtractor(nil).CanHandle)
+		if err == nil {
+			g.Close()
+		}
+		return err
+	}
+	for _, path := range []string{"../x.json", "res://../../x.json", "data/../../x.json", "../x.gdc", "/x.json"} {
+		if err := open(path); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s: err = %v, esperava ErrUnsupported", path, err)
+		}
+	}
+	for _, path := range []string{"res://data/x.json", "data/..x.json", "data/a..b.json", "data/../x.json", "../icon.ctex"} {
+		if err := open(path); err != nil {
+			t.Errorf("%s: err = %v, o jogo deveria abrir", path, err)
+		}
 	}
 }

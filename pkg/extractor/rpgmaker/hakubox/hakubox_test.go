@@ -239,3 +239,25 @@ func TestCloneLocalizedImages(t *testing.T) {
 		t.Error("night_pt-BR.png_ já existia no jogo e não deveria ter sido copiado para processDir")
 	}
 }
+
+// O código do idioma escolhido entra no nome do arquivo gravado: o plugins.js
+// de um jogo malicioso não pode usá-lo para sair da pasta.
+func TestLanguageCodeCannotLeaveTheGame(t *testing.T) {
+	backslash := strings.Repeat(`\`, 8) // três níveis de JSON
+	for _, code := range []string{"pt-x/../../../escaped", "pt-x" + backslash + ".." + backslash + "escaped"} {
+		root := t.TempDir()
+		dataDir := filepath.Join(root, "data")
+		writeFile(t, filepath.Join(root, "js/plugins.js"), strings.Replace(samplePluginsJS, "ja-JP", code, 1))
+		writeFile(t, filepath.Join(dataDir, "Hakubox-Translate-en-US.json"), `{"a":"A","b":"B"}`)
+		info, ok := Detect(root, dataDir)
+		if !ok {
+			t.Fatalf("%s: o jogo deveria continuar reconhecido", code)
+		}
+		if got := info.NewPlan("en", "pt").TargetRel; got != "data/Hakubox-Translate-pt-BR.json" {
+			t.Errorf("%s: TargetRel = %q", code, got)
+		}
+		if len(info.Languages) != 2 {
+			t.Errorf("%s: idiomas = %+v, esperava só os dois válidos", code, info.Languages)
+		}
+	}
+}

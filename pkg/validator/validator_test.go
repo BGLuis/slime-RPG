@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/model"
 )
@@ -530,4 +532,70 @@ func TestHealCancelledAtAnyPointKeepsOnlyFinishedRepairs(t *testing.T) {
 	if !halfway {
 		t.Error("o cenário precisa de um cancelamento entre os dois culpados")
 	}
+}
+
+// O nome de arquivo de um problema de runtime pode vir da própria página do jogo:
+// o conserto não pode segui-lo para fora da pasta.
+func TestHealIgnoresFilesOutsideTheGame(t *testing.T) {
+	root := t.TempDir()
+	gameDir, origDir := filepath.Join(root, "jogo"), filepath.Join(root, "backup", "jogo")
+	for _, dir := range []string{gameDir, origDir} {
+		mustWrite(t, filepath.Join(dir, "js/rpg_core.js"), "")
+		mustWrite(t, filepath.Join(dir, "data/System.json"), "{}")
+	}
+	victim := filepath.Join(root, "vitima.csv")
+	mustWrite(t, victim, "[x\n1,2\n")
+	mustWrite(t, filepath.Join(root, "backup", "vitima.csv"), "conteúdo do jogo\n")
+
+	origRunner := runtimeRunner
+	t.Cleanup(func() { runtimeRunner = origRunner })
+	runtimeRunner = func(context.Context, string, Options) (*RuntimeResult, error) {
+		return &RuntimeResult{Ran: true, Issues: []Issue{{Severity: SeverityError, Category: CategoryRuntime, File: "../vitima.csv", Message: "erro"}}}, nil
+	}
+	res, err := Heal(context.Background(), gameDir, Options{OriginalDir: origDir, RunRuntime: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "[x\n1,2\n" {
+		t.Errorf("arquivo fora do jogo foi reescrito: %q", got)
+	}
+	if len(res.Actions) != 0 {
+		t.Errorf("Actions = %+v", res.Actions)
+	}
+}
+
+// O navegador roda o código do jogo: um download iniciado por ele gravaria na
+// pasta de downloads do usuário.
+func TestRuntimeDeniesDownloads(t *testing.T) {
+	browser, err := FindBrowser("")
+	if err != nil {
+		t.Skip(err)
+	}
+	home, webRoot := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	mustWrite(t, filepath.Join(webRoot, "index.html"), `<a id="a" download="baixado.txt">x</a><p id="errorName"></p><script>
+		const a = document.getElementById("a");
+		a.href = URL.createObjectURL(new Blob(["conteúdo do jogo"]));
+		a.click();
+		console.error("clicou");
+		// A tela de erro encerra o teste; antes dela, o download tem tempo de terminar.
+		setTimeout(() => { document.getElementById("errorName").innerText = "fim"; }, 1000);
+	</script>`)
+	res, err := runRuntimeInternal(context.Background(), webRoot, Options{BrowserPath: browser, Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Ran {
+		t.Skipf("navegador não rodou: %s", res.SkippedReason)
+	}
+	if !slices.ContainsFunc(res.Issues, func(it Issue) bool { return strings.Contains(it.Message, "clicou") }) {
+		t.Fatalf("a página não chegou a pedir o download: %+v", res.Issues)
+	}
+	_ = filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(d.Name(), "baixado") {
+			t.Errorf("o jogo gravou %s", path)
+		}
+		return nil
+	})
 }

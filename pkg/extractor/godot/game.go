@@ -84,7 +84,15 @@ func OpenGame(root string, handles func(rel string) bool) (*Game, error) {
 		}
 		g.packs = append(g.packs, p)
 		for _, e := range p.Entries {
-			if _, taken := g.files[e.Path]; !taken && !e.Encrypted() && handles(e.Path) {
+			if e.Encrypted() || !handles(e.Path) {
+				continue
+			}
+			// O caminho vira destino de gravação na pasta do jogo e no backup.
+			if !filepath.IsLocal(e.Path) {
+				g.Close()
+				return nil, fmt.Errorf("%s: %w: entry %q lies outside the game folder", path, ErrUnsupported, e.Path)
+			}
+			if _, taken := g.files[e.Path]; !taken {
 				g.files[e.Path] = packRef{p, e}
 			}
 		}

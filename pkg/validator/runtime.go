@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
@@ -194,6 +195,12 @@ func runRuntimeInternal(ctx context.Context, webRoot string, opts Options) (*Run
 
 	if _, err := chromedp.Call(tabCtx, network.Enable, network.EnableParams{}); err != nil {
 		return nil, fmt.Errorf("falha ao habilitar monitoramento de rede no navegador: %w", err)
+	}
+	// A página roda código do jogo, que não pode gravar na pasta de downloads.
+	if _, err := chromedp.CallBrowser(tabCtx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{
+		Behavior: browser.SetDownloadBehaviorBehaviorDeny,
+	}); err != nil {
+		return nil, fmt.Errorf("falha ao bloquear downloads no navegador headless: %w", err)
 	}
 	if err := chromedp.Do(tabCtx, chromedp.Navigate(baseURL+"/index.html")); err != nil {
 		return nil, fmt.Errorf("falha ao navegar para o jogo em navegador headless: %w", err)
