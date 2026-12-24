@@ -1,0 +1,236 @@
+package job
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/event"
+	"github.com/BGLuis/slime-rpg/pkg/formats"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
+	"github.com/BGLuis/slime-rpg/pkg/metadata"
+	"github.com/BGLuis/slime-rpg/pkg/model"
+	"github.com/BGLuis/slime-rpg/pkg/validator"
+	"github.com/BGLuis/slime-rpg/pkg/workspace"
+)
+
+// inject reinsere as traduções em cada arquivo e grava o resultado na pasta de
+// processamento. Devolve o status final de cada arquivo para o metadado.
+func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translations map[uniqueKey]string, cached map[uniqueKey]bool) map[string]string {
+	statuses, all := j.injectFiles(ws, files, translations, cached)
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.originals, j.format, j.blocked = nil, nil, ErrGameNotWritten
+	j.corrected = make(map[string]bool)
+	next := 0
+	for _, f := range files {
+		if f.err == nil {
+			f.first = next
+			next += len(f.segments)
+		}
+	}
+	j.segments = all
+	j.segmentsMap = make(map[string]*model.Segment, len(all))
+	for i, s := range all {
+		// O id leva só o nome do arquivo: dois a/texto.json e b/texto.json se
+		// repetem, e a correção de um iria para o outro.
+		if _, taken := j.segmentsMap[s.ID()]; taken {
+			if unique, err := model.NewSegment(fmt.Sprintf("%s@%d", s.ID(), i), s.Source(), s.Kind(), s.Context(), s.Constraints()); err == nil {
+				s = unique.WithTarget(s.Target())
+				all[i] = s
+			}
+		}
+		j.segmentsMap[s.ID()] = s
+	}
+	return statuses
+}
+
+// injectFiles faz o trabalho de inject e devolve também os segmentos gravados,
+// na ordem dos arquivos. Um segmento que já traz tradução fica com ela.
+func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, translations map[uniqueKey]string, cached map[uniqueKey]bool) (map[string]string, []*model.Segment) {
+	statuses := make(map[string]string)
+	var all []*model.Segment
+	var assets *validator.AssetIndex
+	if webRoot := validator.FindWebRootForGame(ws.InputDir()); webRoot != "" {
+		assets = validator.NewAssetIndex(webRoot)
+	}
+
+	for _, f := range files {
+		rel := f.file.Rel
+		if f.err != nil {
+			continue
+		}
+		if len(f.segments) == 0 {
+			data, rewritten := f.data, false
+			if rw, ok := f.file.Format.(formats.Rewriter); ok {
+				if out, changed, err := rw.Rewrite(rel, f.data); err == nil && changed {
+					data, rewritten = out, true
+				}
+			}
+			if !ws.IsInPlace() || rewritten {
+				if err := writeProcess(ws, rel, data); err != nil {
+					j.updateFile(rel, event.StatusError, i18n.T("job_file_save_fail", err), 0, 0)
+					continue
+				}
+			}
+			if rewritten {
+				statuses[rel] = metadata.StatusSuccess
+				msg := i18n.T("job_file_font")
+				if strings.EqualFold(filepath.Base(rel), "plugins.js") {
+					msg = i18n.T("job_file_language")
+				}
+				j.updateFile(rel, event.StatusSuccess, msg, 0, 0)
+				continue
+			}
+			statuses[rel] = metadata.StatusUnchanged
+			j.updateFile(rel, event.StatusIgnore, i18n.T("job_file_no_texts"), 0, 0)
+			continue
+		}
+
+		resolved := make([]*model.Segment, len(f.segments))
+		missing := 0
+		allCached := true
+		for i, s := range f.segments {
+			k := uniqueKey{s.Kind(), s.Source()}
+			target := cmp.Or(s.Target(), translations[k], s.Source())
+			resolved[i] = s.WithTarget(target)
+			if !cached[k] {
+				allCached = false
+				if j.untranslated(resolved[i]) && !f.reviewed[s.ID()] && !f.guarded[s.ID()] {
+					missing++
+				}
+			}
+		}
+		safe, guardWarnings := validator.GuardSegments(ws.InputDir(), rel, resolved, assets)
+		for i, s := range safe {
+			if s.Target() != resolved[i].Target() {
+				if f.guarded == nil {
+					f.guarded = make(map[string]bool)
+				}
+				f.guarded[s.ID()] = true
+			}
+		}
+		resolved = safe
+		for _, w := range guardWarnings {
+			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+				Phase:   event.PhaseCommitting,
+				Message: i18n.T("job_guard", w),
+			})
+		}
+		all = append(all, resolved...)
+
+		out, err := f.file.Format.Inject(rel, f.data, resolved, j.cfg.SourceLang, j.cfg.TargetLang)
+		if err == nil {
+			err = writeProcess(ws, rel, out)
+		}
+		if err != nil {
+			j.updateFile(rel, event.StatusError, i18n.T("job_file_save_fail", err), 0, len(resolved))
+			continue
+		}
+
+		total := len(resolved)
+		switch {
+		case missing > 0:
+			statuses[rel] = metadata.StatusPartial
+			j.updateFile(rel, event.StatusPartial, i18n.T("job_file_partial", total-missing, total), total-missing, total)
+		case allCached:
+			statuses[rel] = metadata.StatusSuccess
+			j.updateFile(rel, event.StatusCached, i18n.T("job_file_cached"), total, total)
+		default:
+			statuses[rel] = metadata.StatusSuccess
+			j.updateFile(rel, event.StatusSuccess, i18n.T("job_file_done"), total, total)
+		}
+	}
+
+	return statuses, all
+}
+
+// untranslated indica um segmento que voltou igual ao original: entre idiomas
+// diferentes isso é falha do provedor ou da máscara. Traduções idênticas vindas
+// da memória (ex.: nome próprio revisado) não passam por aqui.
+func (j *Job) untranslated(s *model.Segment) bool {
+	if strings.EqualFold(j.cfg.SourceLang, j.cfg.TargetLang) {
+		return false
+	}
+	return strings.TrimSpace(s.Target()) == strings.TrimSpace(s.Source())
+}
+
+// repack regrava os contêineres com arquivos traduzidos e gera o Data.wolf
+// quando o modo de reempacotamento está ligado. Falhar aqui só perde o
+// contêiner: os arquivos soltos traduzidos continuam sendo gravados.
+func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) error {
+	rebuildErr := plan.Rebuild(ws.ProcessDir())
+	if rebuildErr != nil {
+		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+			Phase:   event.PhaseCommitting,
+			Message: i18n.T("job_rebuild_fail", rebuildErr),
+		})
+	}
+	rel, err := plan.Repack(ws.ProcessDir())
+	if err == nil {
+		return rebuildErr
+	}
+	_ = os.Remove(filepath.Join(ws.ProcessDir(), filepath.FromSlash(rel)))
+	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+		Phase:   event.PhaseCommitting,
+		Message: i18n.T("job_repack_fail", rel, err),
+	})
+	return errors.Join(rebuildErr, err)
+}
+
+func writeProcess(ws *workspace.Workspace, rel string, data []byte) error {
+	path := ws.ProcessPath(filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+// recordMetadata grava .slime/meta.json cruzando original e tradução. Uma falha
+// aqui nunca invalida a tradução já gravada.
+func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string) {
+	translatedDir := ws.OutputDir()
+	previous := metadata.Load(translatedDir)
+
+	originalDir := ""
+	switch {
+	case isDir(backupDir):
+		originalDir = backupDir
+	case !ws.IsInPlace():
+		originalDir = ws.InputDir()
+	case previous != nil:
+		if resolved := metadata.ResolveOriginalDir(translatedDir, previous); isDir(resolved) {
+			originalDir = resolved
+		}
+	}
+
+	meta := metadata.Build(translatedDir, originalDir, metadata.BuildOptions{
+		Origin:     metadata.OriginJob,
+		Extractor:  plan.Format.Name(),
+		Translator: j.cfg.ProviderName,
+		LangSource: j.cfg.SourceLang,
+		LangTarget: j.cfg.TargetLang,
+		Extensions: plan.Format.Extensions(),
+		Filter:     plan.Format.Handles,
+		FileStatus: statuses,
+		Previous:   previous,
+		GameName:   det.GameName,
+		Engine:     string(det.Engine),
+	})
+	path, err := metadata.Save(translatedDir, meta)
+	if err != nil {
+		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+			Phase:   event.PhaseCommitting,
+			Message: i18n.T("job_metadata_fail", err),
+		})
+		return
+	}
+	j.mu.Lock()
+	j.metaPath = path
+	j.mu.Unlock()
+}
