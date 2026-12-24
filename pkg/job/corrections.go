@@ -150,6 +150,7 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 		return 0, j.blocked
 	}
 	files := j.correctedFiles()
+	shown := slices.Clone(j.files)
 	for _, id := range pending {
 		j.corrected[id] = false
 	}
@@ -225,6 +226,13 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 			if err := undoWrite(ws, previous); err != nil {
 				return 0, fmt.Errorf("failed to undo the cancelled write: %w", err)
 			}
+			j.mu.Lock()
+			for _, rel := range rels {
+				if i, ok := j.fileIndex[rel]; ok {
+					j.files[i] = shown[i]
+				}
+			}
+			j.mu.Unlock()
 			// O que a verificação já consertou em outros arquivos fica no jogo.
 			maps.DeleteFunc(statuses, func(rel, _ string) bool { return slices.Contains(rels, rel) })
 			if len(statuses) > 0 {

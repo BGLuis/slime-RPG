@@ -957,6 +957,9 @@ func TestCancelledWriteLeavesTheGameAsItWas(t *testing.T) {
 			t.Errorf("durante=%v: a verificação consertou algo = %v", during, *repaired)
 		}
 		after, metaAfter := correctionsHashes(t, game), metadata.Load(game)
+		if got := correctionsFileStatus(j, "data/Map001.json"); got != event.StatusSuccess {
+			t.Errorf("durante=%v: o mapa desfeito aparece como %q", during, got)
+		}
 		if during {
 			const rel = "data/System.json"
 			if got := read(t, filepath.Join(game, rel)); got != systemJSON {
@@ -1051,6 +1054,60 @@ func TestCancellingAfterTheCheckKeepsItsResult(t *testing.T) {
 	if got := read(t, mapPath); got != original {
 		t.Errorf("a reversão foi desfeita: %s", got)
 	}
+}
+
+// O resumo é o que o usuário lê: um arquivo com trechos devolvidos ao original pela
+// verificação não pode contar como completo.
+func TestTheSummaryCountsAFileRevertedByTheCheckAsPartial(t *testing.T) {
+	game, _, _ := correctionsScriptGame(t)
+	mem := newMemory(t)
+	if err := mem.Store(context.Background(), memory.Entry{
+		SrcLang: "ja", TgtLang: "pt", SourceText: "こんにちは", TargetText: "Custa 2,5", Engine: "manual", Status: memory.StatusReviewed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := baseConfig(game)
+	cfg.ValidateRuntime = true
+	bus := &correctionsBus{Bus: event.NewBus()}
+	defer bus.Close()
+	var summary event.JobFinishedEvent
+	bus.hook = func(_ event.EventType, data any) {
+		if e, ok := data.(event.JobFinishedEvent); ok {
+			summary = e
+		}
+	}
+	j := NewJob(cfg, bus, mem, &fakeProvider{})
+	if err := j.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if summary.FilesComplete != 1 || summary.FilesPartial != 1 || summary.FilesError != 0 || summary.ExitCode != 0 {
+		t.Errorf("resumo = %+v", summary)
+	}
+	if got := correctionsFileStatus(j, "data/Map001.json"); got != event.StatusPartial {
+		t.Errorf("mapa revertido aparece como %q", got)
+	}
+}
+
+// Um arquivo que falhou segue com erro mesmo que a verificação conserte a versão
+// que está no jogo: o código de saída depende disso.
+func TestTheCheckDoesNotHideAFileError(t *testing.T) {
+	j := NewJob(Config{}, event.NewBus(), nil, nil)
+	defer j.bus.Close()
+	j.initFiles([]formats.File{{Rel: "data/Map001.json"}})
+	j.updateFile("data/Map001.json", event.StatusError, "falhou", 0, 1)
+	j.markReverted("data/Map001.json")
+	if got := correctionsFileStatus(j, "data/Map001.json"); got != event.StatusError {
+		t.Errorf("status = %q", got)
+	}
+}
+
+func correctionsFileStatus(j *Job, rel string) event.StatusType {
+	for _, f := range j.Snapshot().Files {
+		if f.Path == rel {
+			return f.Status
+		}
+	}
+	return ""
 }
 
 // Cancelar a verificação do Run mantém o conserto que ela já tinha concluído, com o

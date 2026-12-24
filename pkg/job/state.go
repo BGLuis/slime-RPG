@@ -199,6 +199,21 @@ func (j *Job) updateFile(rel string, status event.StatusType, msg string, done, 
 	}
 }
 
+// markReverted passa a parcial um arquivo que a verificação pós-tradução alterou.
+// Um erro ou um parcial anterior diz mais ao usuário e fica como está.
+func (j *Job) markReverted(rel string) {
+	j.mu.RLock()
+	i, ok := j.fileIndex[rel]
+	var f FileProgress
+	if ok {
+		f = j.files[i]
+	}
+	j.mu.RUnlock()
+	if ok && f.Status != event.StatusError && f.Status != event.StatusPartial {
+		j.updateFile(rel, event.StatusPartial, i18n.T("job_file_reverted"), f.Done, f.Total)
+	}
+}
+
 func (j *Job) publishProgress() {
 	j.mu.RLock()
 	ev := event.SegmentProgressEvent{

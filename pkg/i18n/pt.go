@@ -134,6 +134,7 @@ EXEMPLOS:
 	"job_file_language":     "Idioma registrado no plugin",
 	"job_file_no_texts":     "Sem textos para traduzir",
 	"job_file_partial":      "Tradução parcial (%d/%d)",
+	"job_file_reverted":     "Parte devolvida ao original pela verificação",
 	"job_file_cached":       "Resolvido pela Memória de Tradução",
 	"job_file_done":         "Processado com sucesso",
 

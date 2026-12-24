@@ -629,7 +629,8 @@ func TestRuntimeDeniesDownloads(t *testing.T) {
 		// A tela de erro encerra o teste; antes dela, o download tem tempo de terminar.
 		setTimeout(() => { document.getElementById("errorName").innerText = "fim"; }, 1000);
 	</script>`)
-	res, err := runRuntimeInternal(context.Background(), webRoot, Options{BrowserPath: browser, Timeout: 20 * time.Second})
+	// O tempo conta a abertura do navegador, que no CI já passou de 20 s.
+	res, err := runRuntimeInternal(context.Background(), webRoot, Options{BrowserPath: browser, Timeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
