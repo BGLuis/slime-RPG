@@ -293,3 +293,10 @@ func choice(v string, focused bool) string {
 	}
 	return v
 }
+
+func checkbox(on bool) string {
+	if on {
+		return "[x]"
+	}
+	return "[ ]"
+}

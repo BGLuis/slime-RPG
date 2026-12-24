@@ -14,13 +14,6 @@ import (
 
 const maxFileRows = 8
 
-func checkbox(on bool) string {
-	if on {
-		return "[x]"
-	}
-	return "[ ]"
-}
-
 func (m *Model) updateTranslating(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "p":
