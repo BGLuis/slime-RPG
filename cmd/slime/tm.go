@@ -114,8 +114,11 @@ func runTMExport(ctx context.Context, mem *memory.TranslationMemory, o tmOptions
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	defer f.Close()
-	if err := memory.WriteTMX(f, o.src, o.tgt, pairs); err != nil {
+	err = memory.WriteTMX(f, o.src, o.tgt, pairs)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
