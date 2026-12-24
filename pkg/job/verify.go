@@ -54,6 +54,7 @@ func (j *Job) postCheck(ctx context.Context, ws *workspace.Workspace, plan *form
 		for _, act := range res.Actions {
 			statuses[act.File] = metadata.StatusPartial
 			reverted = append(reverted, act.File)
+			j.markReverted(act.File)
 		}
 	}
 	if len(reverted) > 0 {
