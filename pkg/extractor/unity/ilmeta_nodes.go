@@ -45,6 +45,10 @@ func (p *MetadataPool) nodeFromTypeSig(am *assemblyMeta, name string, r *sigRead
 		r.pos = len(r.data) // os tipos de fora leriam o resto no lugar errado
 		return nil
 	}
+	p.typesRead++
+	if p.typesRead > maxTreeTypes {
+		return nil
+	}
 	r.nesting++
 	defer func() { r.nesting-- }()
 
