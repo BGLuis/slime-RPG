@@ -9,7 +9,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/BGLuis/slime-rpg/pkg/ui/theme"
-	"github.com/charmbracelet/x/ansi"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 const maxFileRows = 8
@@ -19,6 +19,21 @@ func checkbox(on bool) string {
 		return "[x]"
 	}
 	return "[ ]"
+}
+
+func (m *Model) updateTranslating(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "p":
+		m.togglePause()
+	case "c":
+		if m.cancel != nil {
+			m.cancel()
+		}
+		if m.job != nil {
+			m.job.Cancel()
+		}
+	}
+	return m, nil
 }
 
 func (m *Model) renderTranslating() string {
@@ -101,6 +116,45 @@ func orderedFiles(files []job.FileProgress) []job.FileProgress {
 	return out
 }
 
+func (m *Model) updateResult(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// As duas teclas mexem nos arquivos do jogo que a gravação está trocando.
+	if k := msg.String(); m.writing > 0 && (k == "n" || k == "v") {
+		m.statusMsg = i18n.T("tui_review_writing")
+		return m, nil
+	}
+	if k := msg.String(); m.cancelCheck != nil {
+		// Outro jogo e a revisão mexem nos arquivos que a verificação ainda pode
+		// estar trocando: só abrem depois que ela os devolve ao lugar.
+		if k == "n" || k == "r" {
+			m.cancelCheck()
+			m.afterCheck = &msg
+			m.statusMsg = i18n.T("tui_check_stopping")
+		}
+		return m, nil
+	}
+	switch msg.String() {
+	case "n":
+		m.stopJob()
+		m.job, m.finished, m.runErr, m.statusMsg = nil, false, nil, ""
+		m.view = ViewOpenGame
+	case "r":
+		if m.job != nil && m.finished {
+			m.selectedSegmentIdx = 0
+			m.selectedFilter = 0
+			if len(m.job.SegmentsForReviewFiltered("partial")) > 0 {
+				m.selectedFilter = 1
+			}
+			m.loadReview()
+			m.view = ViewReviewing
+		}
+	case "v":
+		if m.job != nil && m.finished {
+			return m, m.startCheck()
+		}
+	}
+	return m, nil
+}
+
 func (m *Model) renderResult() string {
 	snap := m.snapshot
 	w := m.contentWidth() - len(indent) - 1
@@ -166,61 +220,6 @@ func (m *Model) renderResult() string {
 		where(i18n.T("tui_where_log"), snap.MetaPath),
 	}, w)...)
 	lines = append(lines, "", strings.TrimSpace(i18n.T("tui_result_exit", snap.ExitCode)))
-	return indentLines(lines)
-}
-
-func (m *Model) renderReviewing() string {
-	w := m.contentWidth() - len(indent) - 1
-	lines := []string{truncate(theme.StyleHeader.Render(i18n.T("ui_review_title"))+"   "+i18n.T("tui_review_sub"), w)}
-
-	chips := make([]string, len(m.filterLabels))
-	for i, f := range m.filterLabels {
-		chips[i] = " " + f + " "
-		if i == m.selectedFilter {
-			chips[i] = theme.StyleAccent.Render("[" + f + "]")
-		}
-	}
-	counter := ""
-	if len(m.reviewItems) > 0 {
-		counter = theme.StyleMuted.Render(fmt.Sprintf("   %d/%d", m.selectedSegmentIdx+1, len(m.reviewItems)))
-	}
-	lines = append(lines, strings.Join(chips, " ")+counter, "")
-
-	if len(m.reviewItems) == 0 {
-		return indentLines(append(lines, i18n.T("tui_review_empty")))
-	}
-
-	window := max(3, min(10, m.height-14))
-	start := max(0, min(m.selectedSegmentIdx-window/2, len(m.reviewItems)-window))
-	for i := start; i < min(start+window, len(m.reviewItems)); i++ {
-		it := m.reviewItems[i]
-		cursor := "  "
-		if i == m.selectedSegmentIdx {
-			cursor = theme.StyleAccent.Render(theme.SymArrow + " ")
-		}
-		tag := theme.StyleMuted.Render(fit(theme.SymBullet+" ok", 10))
-		if it.Status == "partial" {
-			tag = theme.StyleTagWarning.Render(fit(theme.SymBullet+" "+i18n.T("tui_tag_partial"), 9))
-		}
-		fileHint := ""
-		if it.File != "" {
-			fileHint = theme.StyleMuted.Render("[" + truncate(it.File, 18) + "] ")
-		}
-		avail := max(w-14-ansi.StringWidth(fileHint), 10)
-		lines = append(lines, cursor+tag+" "+fileHint+truncate(oneLine(it.Source), avail))
-	}
-
-	it := m.reviewItems[m.selectedSegmentIdx]
-	detail := func(label, value string) string { return label + truncate(value, w-ansi.StringWidth(label)) }
-	lines = append(lines, "",
-		detail(i18n.T("tui_review_file"), it.File),
-		detail(i18n.T("tui_review_source"), oneLine(it.Source)))
-	if m.editing {
-		label := i18n.T("tui_review_target")
-		lines = append(lines, label+tail(oneLine(m.editBuf), w-ansi.StringWidth(label)-1)+"▌")
-	} else {
-		lines = append(lines, detail(i18n.T("tui_review_target"), oneLine(it.Target)))
-	}
 	return indentLines(lines)
 }
 
