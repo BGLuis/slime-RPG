@@ -141,3 +141,5 @@ func (m *Model) renderReviewing() string {
 	}
 	return indentLines(lines)
 }
+
+func oneLine(s string) string { return strings.ReplaceAll(s, "\n", "⏎") }

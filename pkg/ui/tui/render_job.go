@@ -222,5 +222,3 @@ func (m *Model) renderResult() string {
 	lines = append(lines, "", strings.TrimSpace(i18n.T("tui_result_exit", snap.ExitCode)))
 	return indentLines(lines)
 }
-
-func oneLine(s string) string { return strings.ReplaceAll(s, "\n", "⏎") }
