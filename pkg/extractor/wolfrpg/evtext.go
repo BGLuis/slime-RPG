@@ -2,9 +2,11 @@ package wolfrpg
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/BGLuis/slime-rpg/pkg/langcode"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/transform"
@@ -28,10 +30,17 @@ func openEvtext(data []byte) *document {
 		lines = lines[:len(lines)-1]
 	}
 
+	blocks, firstMarker := languageBlocks(lines)
+	langs := map[string]bool{}
+	for _, b := range blocks {
+		langs[b.lang] = true
+	}
+
 	return &document{
-		utf8: isUTF8,
+		utf8:  isUTF8,
+		langs: langs,
 		walk: func(fn func(textSlot)) {
-			for i, line := range lines {
+			for i, line := range lines[:firstMarker] {
 				stripped := strings.TrimSpace(line)
 				if stripped == "" || strings.HasPrefix(stripped, "/") {
 					continue
@@ -40,6 +49,13 @@ func openEvtext(data []byte) *document {
 					id: fmt.Sprintf("line:%d", i), text: stripped, kind: model.KindDialogue,
 					ctx: map[string]any{"line": i},
 					set: func(tr string) { lines[i] = evtextLine(line, tr, terminator) },
+				})
+			}
+			for _, b := range blocks {
+				fn(textSlot{
+					id: fmt.Sprintf("line:%d", b.first), text: b.text, kind: model.KindDialogue, lang: b.lang,
+					ctx: map[string]any{"line": b.first, "lang": b.tag},
+					set: func(tr string) { setLanguageBlock(lines, b, tr, terminator) },
 				})
 			}
 		},
@@ -79,4 +95,91 @@ func evtextLine(orig, translated, defaultTerminator string) string {
 		}
 	}
 	return prefix + tr + terminator
+}
+
+// Alguns jogos guardam as falas de todos os idiomas no mesmo arquivo, em blocos
+// abertos por um marcador numa linha só:
+//
+//	[JP]
+//	あれがお父様が
+//	おっしゃっていた･･････。
+//
+//	[ENG]
+//	So that is what Father spoke of…
+//
+// O jogo localiza o bloco pelo marcador, que por isso nunca é texto.
+var languageMarkerRE = regexp.MustCompile(`^\[([A-Za-z]{2,3})\]$`)
+
+// Marcadores que usam o código do país em vez do código do idioma.
+var countryLanguages = map[string]string{"cn": "zh", "kr": "ko"}
+
+type languageBlock struct {
+	tag, lang   string
+	first, last int // primeira e última linha com texto
+	text        string
+}
+
+func markerLanguage(line string) (tag, lang string) {
+	m := languageMarkerRE.FindStringSubmatch(strings.TrimSpace(strings.TrimLeft(line, "\ufeff")))
+	if m == nil {
+		return "", ""
+	}
+	if lang = countryLanguages[strings.ToLower(m[1])]; lang == "" {
+		lang = langcode.Normalize(m[1])
+	}
+	return m[1], lang
+}
+
+// languageBlocks devolve os blocos de idioma do arquivo e a linha do primeiro
+// marcador (len(lines) quando o arquivo não usa marcadores). O texto vai da
+// primeira à última linha preenchida: linhas em branco no meio separam parágrafos.
+func languageBlocks(lines []string) (blocks []languageBlock, firstMarker int) {
+	firstMarker = len(lines)
+	var cur *languageBlock
+	flush := func() {
+		if cur == nil || cur.first < 0 {
+			return
+		}
+		content := make([]string, 0, cur.last-cur.first+1)
+		for _, line := range lines[cur.first : cur.last+1] {
+			content = append(content, strings.TrimSpace(line))
+		}
+		cur.text = strings.Join(content, "\n")
+		blocks = append(blocks, *cur)
+	}
+	for i, line := range lines {
+		if tag, lang := markerLanguage(line); lang != "" {
+			flush()
+			if firstMarker == len(lines) {
+				firstMarker = i
+			}
+			cur = &languageBlock{tag: tag, lang: lang, first: -1}
+			continue
+		}
+		if cur != nil && strings.TrimSpace(line) != "" {
+			if cur.first < 0 {
+				cur.first = i
+			}
+			cur.last = i
+		}
+	}
+	flush()
+	return blocks, firstMarker
+}
+
+// setLanguageBlock troca as linhas do bloco pela tradução, que pode ter outro
+// número de linhas.
+func setLanguageBlock(lines []string, b languageBlock, translated, terminator string) {
+	out := strings.Split(strings.Trim(strings.ReplaceAll(translated, "\r", ""), "\n \t"), "\n")
+	for i := range out {
+		out[i] = strings.TrimSpace(out[i])
+	}
+	if len(out) == 1 && out[0] == "" {
+		return
+	}
+	lastTerminator := lines[b.last][len(strings.TrimRight(lines[b.last], "\r\n")):]
+	for i := b.first; i <= b.last; i++ {
+		lines[i] = ""
+	}
+	lines[b.first] = strings.Join(out, terminator) + lastTerminator
 }

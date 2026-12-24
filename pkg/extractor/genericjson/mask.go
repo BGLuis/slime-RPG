@@ -20,7 +20,7 @@ func MaskMatchers() []masking.Matcher {
 		regexp.MustCompile(`(?s)^\s*\(?[a-zA-Z0-9_,\s]*\)?\s*=>.*$`),
 		masking.NotPrecededBy(regexp.MustCompile(`!?(?:[vVsS]|ss|sv)\[\s*\d+\s*\]`), "!", masking.IsWordOrBackslash),
 		regexp.MustCompile(`%[0-9]*\.?[0-9]*[sdfoxX]`),
-		regexp.MustCompile(`\{[a-zA-Z0-9_]+\}`),
-		regexp.MustCompile(`(?i)</?[a-zA-Z][a-zA-Z0-9=_\-#]*(?:\s+[^>]*)?/?>`),
+		regexp.MustCompile(`\{[a-zA-Z0-9_]+(?::[^{}]+)?\}`),
+		regexp.MustCompile(`(?i)</?[a-zA-Z][a-zA-Z0-9_\-]*(?:=[^\s>]+)?(?:\s+[^>]*)?/?>`),
 	}
 }

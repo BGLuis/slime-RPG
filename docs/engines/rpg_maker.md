@@ -53,6 +53,8 @@ These escape sequences appear inside dialogue strings and are masked and preserv
 * **`\C[n]`**: Changes subsequent text color to color index `n`.
 * **`\I[n]`**: Draws icon `n`.
 * **`\M[id]`**: Reference to an external message (common in Japanese translation plugins like `Mgp_ExternMessage`).
+* **`\js<expr>`**, **`\item<expr>`**, **`${expr}`**: JavaScript embedded in the message by plugins or template literals. The whole expression is masked, so the translator never sees method or property names.
+* **`Text if(cond)en(cond)`**: Trailing choice conditions (`MPP_ChoiceEX`). Only the text before them is translated.
 
 ---
 

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg/dxa"
 )
 
@@ -28,11 +30,12 @@ func rels(p *Plan) []string {
 	return out
 }
 
-// O plano do MV/MZ inclui o js/plugins.js, que fica fora da pasta data, e
-// ignora arquivos de dados sem texto (Tilesets, Animations).
+// O plano do MV/MZ inclui o js/plugins.js, que fica fora da pasta data, e os HTML
+// de plugin em data, mas não o index.html; ignora arquivos de dados sem texto
+// (Tilesets, Animations).
 func TestRPGMakerPlanIncludesPluginsJS(t *testing.T) {
 	game := t.TempDir()
-	for _, f := range []string{"www/data/System.json", "www/data/Map001.json", "www/data/Tilesets.json", "www/js/plugins.js", "www/js/rpg_core.js"} {
+	for _, f := range []string{"www/data/System.json", "www/data/Map001.json", "www/data/Tilesets.json", "www/data/DomMenu.html", "www/index.html", "www/js/plugins.js", "www/js/rpg_core.js"} {
 		touch(t, filepath.Join(game, f))
 	}
 	det, err := detector.Detect(game)
@@ -43,12 +46,46 @@ func TestRPGMakerPlanIncludesPluginsJS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"www/data/Map001.json", "www/data/System.json", "www/js/plugins.js"}
+	want := []string{"www/data/DomMenu.html", "www/data/Map001.json", "www/data/System.json", "www/js/plugins.js"}
 	if got := rels(plan); !slices.Equal(got, want) {
 		t.Errorf("arquivos = %v, esperava %v", got, want)
 	}
 	if !plan.Includes("www/js/plugins.js") || plan.Includes("www/js/rpg_core.js") {
 		t.Error("Includes inconsistente com o plano")
+	}
+}
+
+func TestRPGMakerPlanIncludesKRDExternalFilesAndSkipsCopies(t *testing.T) {
+	game := t.TempDir()
+	for _, f := range []string{
+		"data/System.json",
+		"data/msg_0.json",
+		"data/msg_1.json",
+		"data/db_1.json",
+		"data/word_1.json",
+		"data/CommonEvents.json",
+		"data/CommonEvents - コピー.json",
+	} {
+		touch(t, filepath.Join(game, f))
+	}
+	det, err := detector.Detect(game)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"data/CommonEvents.json",
+		"data/System.json",
+		"data/db_1.json",
+		"data/msg_0.json",
+		"data/msg_1.json",
+		"data/word_1.json",
+	}
+	if got := rels(plan); !slices.Equal(got, want) {
+		t.Errorf("arquivos = %v, esperava %v", got, want)
 	}
 }
 
@@ -209,5 +246,277 @@ func TestWolfBooleanOptionsRejectUnknownValues(t *testing.T) {
 		if err := ValidateOptions(map[string]string{k: "talvez"}); err == nil {
 			t.Errorf("%s=talvez deveria ser rejeitado", k)
 		}
+	}
+}
+
+func TestUnityANToolkitPlanAndSlotOption(t *testing.T) {
+	if err := ValidateOptions(map[string]string{OptUnitySlot: "invalid"}); err == nil {
+		t.Fatal("unity.slot=invalid deveria falhar")
+	}
+	if err := ValidateOptions(map[string]string{OptUnitySlot: "ja"}); err != nil {
+		t.Fatalf("unity.slot=ja deveria ser válido: %v", err)
+	}
+
+	root := filepath.Join(t.TempDir(), "Game")
+	managed := filepath.Join(root, "Game_Data", "Managed")
+	if err := os.MkdirAll(managed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managed, "Assembly-CSharp.dll"), []byte("ANToolkit.Localization TranslationJson"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ForDetection(det, map[string]string{OptUnitySlot: "ru"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	if len(plan.Files) != 1 || plan.Files[0].Rel != "Game_Data/StreamingAssets/Languages/ru_translation.tjson" {
+		t.Fatalf("plan.Files = %+v", plan.Files)
+	}
+}
+
+func TestUnityLocalizationPlanAndLocaleOption(t *testing.T) {
+	if err := ValidateOptions(map[string]string{OptUnityLocale: "ja"}); err != nil {
+		t.Fatalf("unity.locale=ja deveria ser válido: %v", err)
+	}
+
+	root := filepath.Join(t.TempDir(), "OfficeGame")
+	managed := filepath.Join(root, "OfficeGame_Data", "Managed")
+	aa := filepath.Join(root, "OfficeGame_Data", "StreamingAssets", "aa", "StandaloneWindows64")
+	touch(t, filepath.Join(managed, "Unity.Localization.dll"))
+	touch(t, filepath.Join(aa, "localization-string-tables-english_assets_all.bundle"))
+	touch(t, filepath.Join(aa, "localization-string-tables-日本語_assets_all.bundle"))
+
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if det.Engine != detector.EngineUnityLocalization {
+		t.Fatalf("Engine = %q, want %q", det.Engine, detector.EngineUnityLocalization)
+	}
+
+	plan, err := ForJob(det, nil, "en", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	wantEn := "OfficeGame_Data/StreamingAssets/aa/StandaloneWindows64/localization-string-tables-english_assets_all.bundle"
+	if len(plan.Files) != 1 || plan.Files[0].Rel != wantEn {
+		t.Fatalf("plan.Files = %+v, want %q", plan.Files, wantEn)
+	}
+
+	planJa, err := ForJob(det, map[string]string{OptUnityLocale: "ja"}, "en", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer planJa.Close()
+	wantJa := "OfficeGame_Data/StreamingAssets/aa/StandaloneWindows64/localization-string-tables-日本語_assets_all.bundle"
+	if len(planJa.Files) != 1 || planJa.Files[0].Rel != wantJa {
+		t.Fatalf("planJa.Files = %+v, want %q", planJa.Files, wantJa)
+	}
+
+	if _, err := ForJob(det, map[string]string{OptUnityLocale: "klingon"}, "en", "pt"); err == nil {
+		t.Fatal("esperava erro para unity.locale inexistente")
+	}
+
+	forced, err := ForceExtractor(&detector.DetectionResult{GamePath: root, DataDir: root, Engine: detector.EngineUnknown}, "unityloc")
+	if err != nil || forced.Engine != detector.EngineUnityLocalization {
+		t.Fatalf("ForceExtractor(unityloc) = %+v, %v", forced, err)
+	}
+}
+
+// O motor do WOLF RPG deixa de ler os arquivos que têm mais de um link (recusa
+// os contêineres, inclusive os de mídia, e trava no save de sistema): o backup
+// de um jogo dele não pode ter hardlink.
+func TestWolfBackupCopiesEveryFileInsteadOfLinking(t *testing.T) {
+	game := t.TempDir()
+	packWolf(t, game, "BasicData.wolf", map[string][]byte{"CommonEvent.dat": []byte("a")})
+	touch(t, filepath.Join(game, "Data", "BGM.wolf"))
+	det, _ := detector.Detect(game)
+	plan, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	for _, rel := range []string{"Data/BasicData/CommonEvent.dat", "Data/BasicData.wolf", "Data/BGM.wolf", "Save/SystemData.sav"} {
+		if !plan.BackupByCopy(rel) {
+			t.Errorf("%s precisa de cópia própria no backup", rel)
+		}
+	}
+
+	other := t.TempDir()
+	touch(t, filepath.Join(other, "www", "data", "System.json"))
+	touch(t, filepath.Join(other, "www", "js", "rpg_core.js"))
+	det, err = detector.Detect(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rm, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Close()
+	if !rm.BackupByCopy("www/data/System.json") || rm.BackupByCopy("www/img/titulo.png") {
+		t.Error("nos outros motores só o que a tradução reescreve precisa de cópia; a mídia continua em hardlink")
+	}
+}
+
+func TestGodotPlanReadsInsideThePackAndRebuildsIt(t *testing.T) {
+	root := t.TempDir()
+	story := []byte(`{"lines":[{"speaker":"イリア","text":"遠い昔。"}]}`)
+	categories := []byte(`[{"name":"拘束"},{"name":"発情"},{"name":"羞恥心"}]`)
+	enemies := []byte(`[{"name":"スライム","tags":["発情:媚薬"]}]`)
+	script := []byte("extends Node\nfunc bound(cat):\n\treturn cat == \"拘束\"\n")
+	pck := godottest.Pack(0,
+		godottest.File{Path: "data/categories.json", Data: categories},
+		godottest.File{Path: "data/enemies.json", Data: enemies},
+		godottest.File{Path: "data/story.json", Data: story},
+		godottest.File{Path: "scripts/pool.gd", Data: script},
+	)
+	if err := os.WriteFile(filepath.Join(root, "Game.pck"), pck, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	extracted := map[string][]string{}
+	for _, f := range plan.Files {
+		if f.Read == nil {
+			t.Fatalf("%s: o JSON tem de ser lido de dentro do pacote", f.Rel)
+		}
+		data, err := f.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		segs, err := f.Format.Extract(f.Rel, data, "ja", "pt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range segs {
+			extracted[f.Rel] = append(extracted[f.Rel], s.Source())
+		}
+	}
+	// "拘束" é literal do script; "発情" é a categoria das tags de outro arquivo.
+	want := map[string][]string{
+		"data/categories.json": {"羞恥心"},
+		"data/enemies.json":    {"スライム"},
+		"data/story.json":      {"イリア", "遠い昔。"},
+	}
+	for rel, w := range want {
+		if !slices.Equal(extracted[rel], w) {
+			t.Errorf("%s: got %q, want %q", rel, extracted[rel], w)
+		}
+	}
+	if len(extracted) != len(want) {
+		t.Errorf("arquivos extraídos = %v", extracted)
+	}
+
+	process := t.TempDir()
+	translated := []byte(`{"lines":[{"speaker":"Iria","text":"Há muito tempo."}]}`)
+	if err := os.MkdirAll(filepath.Join(process, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(process, "data", "story.json"), translated, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Rebuild(process); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := godot.OpenPack(filepath.Join(process, "Game.pck"))
+	if err != nil {
+		t.Fatalf("o pacote traduzido não foi gerado: %v", err)
+	}
+	defer rebuilt.Close()
+	e, _ := rebuilt.Lookup("data/story.json")
+	if inside, _ := rebuilt.Read(e); string(inside) != string(translated) {
+		t.Fatalf("data/story.json no pacote = %s", inside)
+	}
+
+	// Numa segunda tradução a cópia solta deixada pela primeira é a entrada;
+	// o original dela fica no backup.
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", "story.json"), translated, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	again, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	for _, f := range again.Files {
+		if (f.Rel == "data/story.json") != (f.Read == nil) {
+			t.Fatalf("%s: só o arquivo com cópia solta é lido do disco", f.Rel)
+		}
+	}
+}
+
+func TestGodotPlanTranslatesCompiledScriptsWithTheData(t *testing.T) {
+	root := t.TempDir()
+	pck := godottest.Pack(0,
+		godottest.File{Path: "data/categories.json", Data: []byte(`[{"name":"拘束"}]`)},
+		godottest.File{Path: "scripts/hub.gdc", Data: godottest.Script("res://data/categories.json", "拘束", "所持メダル")},
+	)
+	if err := os.WriteFile(filepath.Join(root, "Game.pck"), pck, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	extracted := map[string][]string{}
+	for _, f := range plan.Files {
+		data, err := f.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		segs, err := f.Format.Extract(f.Rel, data, "ja", "pt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range segs {
+			extracted[f.Rel] = append(extracted[f.Rel], s.Source())
+		}
+	}
+	// "拘束" está no código e no JSON: sai dos dois, e a deduplicação dá a
+	// mesma tradução aos dois lados da comparação.
+	want := map[string][]string{
+		"data/categories.json": {"拘束"},
+		"scripts/hub.gdc":      {"拘束", "所持メダル"},
+	}
+	for rel, w := range want {
+		if !slices.Equal(extracted[rel], w) {
+			t.Errorf("%s: got %q, want %q", rel, extracted[rel], w)
+		}
+	}
+}
+
+func TestForceGodotWithoutPackFails(t *testing.T) {
+	det, err := detector.Detect(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	forced, err := ForceExtractor(det, "godot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ForDetection(forced, nil); err == nil {
+		t.Fatal("forçar godot numa pasta sem .pck deveria falhar")
 	}
 }

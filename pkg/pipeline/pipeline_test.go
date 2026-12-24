@@ -2,7 +2,9 @@ package pipeline_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -179,5 +181,85 @@ func TestPipeline_DoesNotCacheIdenticalFallbackFromProvider(t *testing.T) {
 	}
 	if count, _ := mem.Count(ctx); count != 0 {
 		t.Errorf("tradução idêntica ao original não deve ir para o cache, registros: %d", count)
+	}
+}
+
+func translateTo(target string) *mockTranslator {
+	return &mockTranslator{translateFn: func(texts []string, src, tgt string) ([]string, error) {
+		out := make([]string, len(texts))
+		for i := range texts {
+			out[i] = target
+		}
+		return out, nil
+	}}
+}
+
+// Um acerto de cache vindo de outro provedor não pode ser regravado como tradução
+// do provedor atual: o --switch-engine existe justamente para ignorá-lo depois.
+func TestPipeline_CacheHitKeepsItsOriginalEngine(t *testing.T) {
+	ctx := context.Background()
+	mem := newMemory(t)
+	if err := mem.Store(ctx, memory.Entry{SrcLang: "en", TgtLang: "pt", Engine: "ollama", SourceText: "Hello", TargetText: "Olá"}); err != nil {
+		t.Fatal(err)
+	}
+	segs := []*model.Segment{
+		newSegment(t, "s1", "Hello", model.KindDialogue),
+		newSegment(t, "s2", "Goodbye", model.KindDialogue),
+	}
+
+	pctx := pipeline.NewContext(segs, "en", "pt", "google", mem, translateTo("Adeus"))
+	if err := pipeline.DefaultPipeline().Execute(ctx, pctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if pctx.Stats.Cached != 1 || pctx.Stats.Translated != 1 {
+		t.Errorf("esperava 1 do cache e 1 novo, obteve cached=%d translated=%d", pctx.Stats.Cached, pctx.Stats.Translated)
+	}
+	if count, _ := mem.Count(ctx); count != 2 {
+		t.Errorf("acerto de cache não deve gerar registro novo, registros: %d", count)
+	}
+	mem.SetPolicy(memory.Policy{SwitchEngine: true})
+	if target, found, _ := mem.Lookup(ctx, "en", "pt", "google", "Hello"); found {
+		t.Errorf("tradução do ollama foi atribuída ao google: %q", target)
+	}
+	if _, found, _ := mem.Lookup(ctx, "en", "pt", "google", "Goodbye"); !found {
+		t.Error("tradução nova do google deveria estar na memória")
+	}
+}
+
+func TestPipeline_CacheHitIsLinkedToCurrentGame(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "memory.db")
+	mem, err := memory.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mem.Close() })
+	if err := mem.Store(ctx, memory.Entry{SrcLang: "en", TgtLang: "pt", Engine: "google", SourceText: "Hello", TargetText: "Olá", Game: "GameA"}); err != nil {
+		t.Fatal(err)
+	}
+	segs := []*model.Segment{
+		newSegment(t, "s1", "Hello", model.KindDialogue),
+		newSegment(t, "s2", "Goodbye", model.KindDialogue),
+	}
+
+	pctx := pipeline.NewContext(segs, "en", "pt", "google", mem, translateTo("Adeus"))
+	pctx.Game = "GameB"
+	if err := pipeline.DefaultPipeline().Execute(ctx, pctx); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var linked int
+	err = db.QueryRow("SELECT COUNT(*) FROM game_segment WHERE game = 'GameB' AND source_hash = ?", memory.SourceHash("Hello")).Scan(&linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linked != 1 {
+		t.Error("texto reaproveitado do cache deveria ficar vinculado ao jogo que o usou")
 	}
 }

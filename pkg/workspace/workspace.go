@@ -121,6 +121,8 @@ func (w *Workspace) CreateBackup(backupDir string) error {
 // (os que serão traduzidos) recebem cópia independente; os demais, hardlink.
 // Arquivos já presentes no backup nunca são sobrescritos: numa segunda tradução
 // in-place a entrada já contém texto traduzido, e o backup é o único original.
+// A exceção é o hardlink de um arquivo aceito por copyFilter, deixado por um
+// backup anterior: como ainda é o mesmo arquivo da entrada, vira cópia.
 func (w *Workspace) EnsureBackup(backupDir string, copyFilter func(rel string) bool) ([]string, error) {
 	absBackup, err := filepath.Abs(backupDir)
 	if err != nil {
@@ -140,21 +142,25 @@ func (w *Workspace) EnsureBackup(backupDir string, copyFilter func(rel string) b
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		if _, err := os.Lstat(target); err == nil {
-			return nil
-		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
+		byCopy := copyFilter != nil && copyFilter(filepath.ToSlash(rel))
+		if existing, err := os.Lstat(target); err == nil {
+			if byCopy && os.SameFile(existing, info) {
+				return AtomicReplace(path, target)
+			}
+			return nil
+		}
 
-		if copyFilter == nil || !copyFilter(filepath.ToSlash(rel)) {
+		if !byCopy {
 			if os.Link(path, target) == nil {
 				created = append(created, rel)
 				return nil
 			}
 		}
-		if err := copyFile(path, target, info.Mode().Perm()); err != nil {
+		if err := AtomicReplace(path, target); err != nil {
 			return err
 		}
 		created = append(created, rel)
@@ -193,35 +199,60 @@ func (w *Workspace) Commit() ([]string, error) {
 // no diretório de destino e renomeando-o, o que é atômico no mesmo filesystem.
 // Por nunca reescrever o inode de dst, também preserva backups feitos por hardlink.
 func AtomicReplace(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return fmt.Errorf("failed to create destination directory: %w", err)
-	}
-
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
+	return atomicWrite(dst, info.Mode().Perm(), func(out io.Writer) error {
+		// Fechado antes do rename: no Windows não se substitui um arquivo aberto,
+		// e src e dst podem ser hardlinks do mesmo arquivo.
+		in, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		_, err = io.Copy(out, in)
+		return err
+	})
+}
 
-	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp*")
+// AtomicWriteFile grava data em dst com a mesma garantia de AtomicReplace.
+func AtomicWriteFile(dst string, data []byte, perm os.FileMode) error {
+	return atomicWrite(dst, perm, func(out io.Writer) error {
+		_, err := out.Write(data)
+		return err
+	})
+}
+
+func atomicWrite(dst string, perm os.FileMode, write func(io.Writer) error) (err error) {
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return fmt.Errorf("failed to create destination directory: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".slime-*.tmp")
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	_ = tmp.Close()
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
 
-	if err := copyFile(src, tmpPath, info.Mode().Perm()); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := write(tmp); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, info.Mode().Perm()); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := tmp.Sync(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return nil
+	// Em volumes FAT/exFAT montados por outro usuário o chmod é recusado, e as
+	// permissões são as da montagem: isso não invalida o conteúdo gravado.
+	_ = os.Chmod(tmp.Name(), perm)
+	return os.Rename(tmp.Name(), dst)
 }
 
 // CleanProcess esvazia a pasta de processamento mantendo-a existente.
@@ -247,24 +278,4 @@ func (w *Workspace) Cleanup() error {
 		return os.RemoveAll(w.tempDir)
 	}
 	return nil
-}
-
-func copyFile(src, dst string, perm os.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-
-	return out.Sync()
 }

@@ -18,7 +18,7 @@ import (
 
 // Options ajusta o comportamento do motor. Campos zerados usam os padrões do Python.
 type Options struct {
-	MaxRetries int           // tentativas por lote (padrão 5); também é o limiar do circuit breaker
+	MaxRetries int           // tentativas por lote (padrão 5); esgotá-las pode abrir o circuit breaker
 	BaseDelay  time.Duration // atraso inicial do backoff (padrão 500ms)
 	MaxDelay   time.Duration // teto do backoff (padrão 30s)
 
@@ -36,6 +36,12 @@ type Options struct {
 	// OnProgress recebe a quantidade de textos únicos concluídos e o total.
 	OnProgress func(done, total int)
 
+	// OnBatch recebe cada lote assim que ele termina, mesmo que outro já tenha
+	// falhado, para que o chamador guarde o que TranslateBatch descarta ao devolver
+	// erro. Texto que o provedor não traduziu vem igual ao original. As chamadas
+	// nunca são simultâneas.
+	OnBatch func(texts, translations []string)
+
 	// OnRateLimited é chamado a cada HTTP 429 recebido.
 	OnRateLimited func()
 }
@@ -43,9 +49,16 @@ type Options struct {
 // Stats resume a última execução.
 type Stats struct {
 	Requests    int  // chamadas feitas ao provedor
+	Successes   int  // sucessos que o circuito considera; 0 = nenhuma chamada voltou sem erro
 	Failed      int  // textos devolvidos sem tradução após esgotar as tentativas
 	RateLimited bool // o provedor bloqueou o IP e não havia como contornar
+	Throttled   bool // um lote falhou depois de um HTTP 429 contornável
 	CircuitOpen bool // falhas consecutivas desligaram o provedor
+
+	// ThrottledOutage indica que um lote com 429 contornável falhou com o circuito já
+	// aberto. Throttled sozinho não explica a queda: pode vir de um texto recusado
+	// muito antes dela.
+	ThrottledOutage bool
 }
 
 // Engine implementa pipeline.Translator sobre um provider.Provider.
@@ -54,11 +67,14 @@ type Engine struct {
 	opts  Options
 	sleep func(ctx context.Context, d time.Duration) error
 
-	consecutiveFailures atomic.Int32
-	circuitOpen         atomic.Bool
-	rateLimited         atomic.Bool
-	requests            atomic.Int32
-	failed              atomic.Int32
+	successes   atomic.Int32
+	circuitOpen atomic.Bool
+	rateLimited atomic.Bool
+	throttled   atomic.Bool
+	requests    atomic.Int32
+	failed      atomic.Int32
+
+	throttledOutage atomic.Bool
 }
 
 // New cria um motor para o provedor informado.
@@ -79,9 +95,13 @@ func New(p provider.Provider, opts Options) *Engine {
 func (e *Engine) Stats() Stats {
 	return Stats{
 		Requests:    int(e.requests.Load()),
+		Successes:   int(e.successes.Load()),
 		Failed:      int(e.failed.Load()),
 		RateLimited: e.rateLimited.Load(),
+		Throttled:   e.throttled.Load(),
 		CircuitOpen: e.circuitOpen.Load(),
+
+		ThrottledOutage: e.throttledOutage.Load(),
 	}
 }
 
@@ -141,6 +161,9 @@ func (e *Engine) TranslateBatch(ctx context.Context, texts []string, srcLang, tg
 						results[pos] = out[i]
 					}
 				}
+				if e.opts.OnBatch != nil {
+					e.opts.OnBatch(batch, out)
+				}
 				done += len(batch)
 				if e.opts.OnProgress != nil {
 					e.opts.OnProgress(done, len(unique))
@@ -163,6 +186,10 @@ feed:
 
 	if fatalErr != nil {
 		return nil, fatalErr
+	}
+	// O cancelamento pode chegar sem que nenhum lote falhe por causa dele.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return results, nil
 }
@@ -196,7 +223,14 @@ func makeBatches(texts []string, caps provider.Capabilities) [][]string {
 // runBatch tenta o lote até MaxRetries vezes. Erros transitórios recebem backoff
 // exponencial com jitter; resposta com contagem divergente cai para o fallback
 // item a item; esgotadas as tentativas, devolve os textos originais.
+//
+// O circuito abre quando um lote esgota as tentativas sem que nenhum outro tenha
+// sucesso enquanto isso. Somar as falhas de todos os lotes não serve: uma queda
+// curta derruba de uma vez todos os que estão em voo, e o jitter espalha as novas
+// tentativas deles, que pareceriam quedas seguidas.
 func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang string) ([]string, error) {
+	var successesBefore int32
+	throttled := false
 	for attempt := range e.opts.MaxRetries {
 		if e.unavailable() {
 			break
@@ -207,12 +241,20 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 			}
 		}
 
+		// Conta a partir da segunda tentativa: um lote enviado junto com a primeira
+		// pode dar certo logo antes da queda, o que não prova que o provedor voltou.
+		if attempt <= 1 {
+			successesBefore = e.successes.Load()
+		}
 		e.requests.Add(1)
 		out, err := e.prov.TranslateBatch(ctx, batch, srcLang, tgtLang)
 		if err == nil {
-			e.consecutiveFailures.Store(0)
+			e.successes.Add(1)
 			if len(out) == len(batch) {
 				return out, nil
+			}
+			if len(batch) == 1 {
+				break
 			}
 			return e.perItem(ctx, batch, srcLang, tgtLang)
 		}
@@ -223,7 +265,6 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 		if errors.Is(err, provider.ErrAuthFailed) {
 			return nil, err
 		}
-		e.recordFailure()
 		if errors.Is(err, provider.ErrRateLimited) {
 			if e.opts.OnRateLimited != nil {
 				e.opts.OnRateLimited()
@@ -232,6 +273,7 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 				e.rateLimited.Store(true)
 				break
 			}
+			throttled = true
 		}
 
 		if attempt < e.opts.MaxRetries-1 {
@@ -239,46 +281,34 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 			if err := e.sleep(ctx, backoff); err != nil {
 				return nil, err
 			}
+		} else if e.successes.Load() == successesBefore {
+			e.circuitOpen.Store(true)
 		}
 	}
 
+	if throttled {
+		e.throttled.Store(true)
+		if e.circuitOpen.Load() {
+			e.throttledOutage.Store(true)
+		}
+	}
 	e.failed.Add(int32(len(batch)))
 	return batch, nil
 }
 
 // perItem traduz um texto por requisição quando o provedor devolve um lote com
 // tamanho diferente do enviado, o que tornaria impossível alinhar as traduções.
+// Cada texto é um lote próprio, com as mesmas novas tentativas dos demais.
 func (e *Engine) perItem(ctx context.Context, batch []string, srcLang, tgtLang string) ([]string, error) {
-	out := make([]string, len(batch))
-	for i, text := range batch {
-		out[i] = text
-		if e.unavailable() {
-			e.failed.Add(1)
-			continue
-		}
-		e.requests.Add(1)
-		res, err := e.prov.TranslateBatch(ctx, []string{text}, srcLang, tgtLang)
-		switch {
-		case err == nil && len(res) == 1:
-			out[i] = res[0]
-		case ctx.Err() != nil:
-			return nil, ctx.Err()
-		case errors.Is(err, provider.ErrAuthFailed):
+	out := make([]string, 0, len(batch))
+	for _, text := range batch {
+		res, err := e.runBatch(ctx, []string{text}, srcLang, tgtLang)
+		if err != nil {
 			return nil, err
-		default:
-			if errors.Is(err, provider.ErrRateLimited) && (e.opts.CanBypassRateLimit == nil || !e.opts.CanBypassRateLimit()) {
-				e.rateLimited.Store(true)
-			}
-			e.failed.Add(1)
 		}
+		out = append(out, res...)
 	}
 	return out, nil
-}
-
-func (e *Engine) recordFailure() {
-	if int(e.consecutiveFailures.Add(1)) >= e.opts.MaxRetries {
-		e.circuitOpen.Store(true)
-	}
 }
 
 func (e *Engine) unavailable() bool {

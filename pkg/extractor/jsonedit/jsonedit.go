@@ -46,11 +46,22 @@ type frame struct {
 
 // Strings devolve todas as strings de valor do documento na ordem em que aparecem.
 func Strings(data []byte) ([]StringValue, error) {
+	values, _, err := scan(data)
+	return values, err
+}
+
+// Keys devolve as chaves dos objetos do documento na ordem em que aparecem. O
+// Pointer de cada uma é o do membro que ela nomeia; Key e Value são a chave.
+func Keys(data []byte) ([]StringValue, error) {
+	_, keys, err := scan(data)
+	return keys, err
+}
+
+func scan(data []byte) (values, keys []StringValue, err error) {
 	doc := StripBOM(data)
 	dec := json.NewDecoder(bytes.NewReader(doc))
 	dec.UseNumber()
 
-	var out []StringValue
 	var stack []*frame
 
 	// childPointer devolve o ponteiro e a chave herdada do próximo valor no
@@ -76,7 +87,7 @@ func Strings(data []byte) ([]StringValue, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		after := int(dec.InputOffset())
 
@@ -89,8 +100,13 @@ func Strings(data []byte) ([]StringValue, error) {
 				}
 				key, ok := tok.(string)
 				if !ok {
-					return nil, fmt.Errorf("jsonedit: expected object key at offset %d", before)
+					return nil, nil, fmt.Errorf("jsonedit: expected object key at offset %d", before)
 				}
+				start := bytes.IndexByte(doc[before:after], '"')
+				if start < 0 {
+					return nil, nil, fmt.Errorf("jsonedit: key literal not found at offset %d", before)
+				}
+				keys = append(keys, StringValue{Pointer: top.pointer + "/" + EscapePointer(key), Key: key, Value: key, start: int(before) + start, end: after})
 				top.member = key
 				top.expectKey = false
 				continue
@@ -110,17 +126,17 @@ func Strings(data []byte) ([]StringValue, error) {
 			ptr, key := childPointer()
 			start := bytes.IndexByte(doc[before:after], '"')
 			if start < 0 {
-				return nil, fmt.Errorf("jsonedit: string literal not found at offset %d", before)
+				return nil, nil, fmt.Errorf("jsonedit: string literal not found at offset %d", before)
 			}
-			out = append(out, StringValue{Pointer: ptr, Key: key, Value: v, start: int(before) + start, end: after})
+			values = append(values, StringValue{Pointer: ptr, Key: key, Value: v, start: int(before) + start, end: after})
 		default:
 			childPointer()
 		}
 	}
 	if len(stack) > 0 {
-		return nil, fmt.Errorf("jsonedit: %w", io.ErrUnexpectedEOF)
+		return nil, nil, fmt.Errorf("jsonedit: %w", io.ErrUnexpectedEOF)
 	}
-	return out, nil
+	return values, keys, nil
 }
 
 // ReplaceStrings troca as strings de valor nos ponteiros indicados e preserva todos
@@ -134,7 +150,24 @@ func ReplaceStrings(data []byte, replacements map[string]string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	return replace(data, values, replacements)
+}
 
+// ReplaceKeys renomeia as chaves de objeto nos ponteiros de membro indicados
+// (os de Keys) e preserva todos os outros bytes do documento. Ponteiros
+// inexistentes são ignorados.
+func ReplaceKeys(data []byte, replacements map[string]string) ([]byte, error) {
+	if len(replacements) == 0 {
+		return data, nil
+	}
+	keys, err := Keys(data)
+	if err != nil {
+		return nil, err
+	}
+	return replace(data, keys, replacements)
+}
+
+func replace(data []byte, values []StringValue, replacements map[string]string) ([]byte, error) {
 	bom := len(data) - len(StripBOM(data))
 	doc := data[bom:]
 

@@ -16,10 +16,12 @@ import (
 )
 
 // OpCodes do RPG Maker MV/MZ tratados pelo extrator (os mesmos da versão Python).
-// Comentários (108/408) e rótulos (118) ficam de fora de propósito: são anotações
-// de desenvolvedor e diretivas de plugins, nunca texto visível.
+// Comentários (108/408) e rótulos (118) ficam de fora por padrão (anotações de
+// desenvolvedor e saltos), exceto tags de texto conhecidas em 108/408 (ex.: <EventNotice:...>).
 const (
 	CodeShowText        = 401
+	CodeComment         = 108
+	CodeCommentMore     = 408
 	CodeScrollTextLine  = 405
 	CodeShowChoices     = 102
 	CodeShowName        = 101 // MZ adicionou nome do locutor no parâmetro índice 4
@@ -39,13 +41,16 @@ const (
 )
 
 var (
-	rxMapFile    = regexp.MustCompile(`(?i)^Map\d+\.json$`)
-	rxActorsFile = regexp.MustCompile(`(?i)^Actors\.json$`)
-	rxTroopsFile = regexp.MustCompile(`(?i)^Troops\.json$`)
-	rxCommonFile = regexp.MustCompile(`(?i)^CommonEvents\.json$`)
-	rxSystemFile = regexp.MustCompile(`(?i)^System\.json$`)
-	rxDbFiles    = regexp.MustCompile(`(?i)^(Classes|Skills|Items|Weapons|Armors|Enemies|States)\.json$`)
-	rxMapInfos   = regexp.MustCompile(`(?i)^MapInfos\.json$`)
+	rxMapFile     = regexp.MustCompile(`(?i)^Map\d+\.json$`)
+	rxActorsFile  = regexp.MustCompile(`(?i)^Actors\.json$`)
+	rxTroopsFile  = regexp.MustCompile(`(?i)^Troops\.json$`)
+	rxCommonFile  = regexp.MustCompile(`(?i)^CommonEvents\.json$`)
+	rxSystemFile  = regexp.MustCompile(`(?i)^System\.json$`)
+	rxDbFiles     = regexp.MustCompile(`(?i)^(Classes|Skills|Items|Weapons|Armors|Enemies|States)\.json$`)
+	rxMapInfos    = regexp.MustCompile(`(?i)^MapInfos\.json$`)
+	rxKRDMsgFile  = regexp.MustCompile(`(?i)^msg_\d+\.json$`)
+	rxKRDDBFile   = regexp.MustCompile(`(?i)^db_\d+\.json$`)
+	rxKRDWordFile = regexp.MustCompile(`(?i)^word_\d+\.json$`)
 
 	formatCodePatterns = masking.DefaultRPGPatterns()
 )
@@ -57,7 +62,8 @@ func NewMVExtractor() *MVExtractor {
 	return &MVExtractor{}
 }
 
-// CanHandle verifica se o arquivo é um formato JSON ou plugins.js suportado pelo RPG Maker MV/MZ.
+// CanHandle verifica se o arquivo é um formato JSON, plugins.js, CSV de eventos ou HTML de plugin
+// suportado pelo RPG Maker MV/MZ.
 func (e *MVExtractor) CanHandle(filePath string) bool {
 	base := filepath.Base(filePath)
 	return rxMapFile.MatchString(base) ||
@@ -67,7 +73,12 @@ func (e *MVExtractor) CanHandle(filePath string) bool {
 		rxMapInfos.MatchString(base) ||
 		rxTroopsFile.MatchString(base) ||
 		rxSystemFile.MatchString(base) ||
-		rxPluginsFile.MatchString(base)
+		rxKRDMsgFile.MatchString(base) ||
+		rxKRDDBFile.MatchString(base) ||
+		rxKRDWordFile.MatchString(base) ||
+		rxPluginsFile.MatchString(base) ||
+		isCSVFile(base) ||
+		isHTMLFile(base)
 }
 
 // collector acumula segmentos guardando no contexto o JSON Pointer do texto,
@@ -113,20 +124,29 @@ func (c *collector) addSpan(id, pointer string, sp rpgtext.Span, kind model.Segm
 }
 
 // isTranslatableText descarta textos vazios ou compostos só de códigos de
-// formato (ex.: escolhas "\picture[yes]"), que não têm nada a traduzir.
+// formato (ex.: escolhas "\picture[yes]" ou "\M[\V[31]]"), que não têm nada a traduzir.
 func isTranslatableText(text string) bool {
-	rest := text
+	if rpgtext.IsPureControlCodes(text) {
+		return false
+	}
+	rest := rpgtext.StripNestedControlCodes(text)
 	for _, p := range formatCodePatterns {
 		rest = p.ReplaceAllString(rest, "")
 	}
 	return strings.TrimSpace(rest) != ""
 }
 
-// Extract extrai os segmentos traduzíveis do arquivo JSON.
+// Extract extrai os segmentos traduzíveis do arquivo JSON, plugins.js, CSV ou HTML.
 func (e *MVExtractor) Extract(filePath string, data []byte) ([]*model.Segment, error) {
 	base := filepath.Base(filePath)
 	if rxPluginsFile.MatchString(base) {
 		return e.extractPluginsJs(base, data)
+	}
+	if isCSVFile(base) {
+		return e.extractUskCSV(filePath, data)
+	}
+	if isHTMLFile(base) {
+		return e.extractHTML(base, data)
 	}
 
 	var raw any
@@ -148,8 +168,12 @@ func (e *MVExtractor) Extract(filePath string, data []byte) ([]*model.Segment, e
 		e.extractDB(c, raw, dbFields)
 	case rxMapInfos.MatchString(base):
 		e.extractDB(c, raw, mapInfoFields)
-	case rxSystemFile.MatchString(base):
+	case rxSystemFile.MatchString(base), rxKRDWordFile.MatchString(base):
 		e.extractSystem(c, raw)
+	case rxKRDMsgFile.MatchString(base):
+		e.extractKRDMsg(c, raw)
+	case rxKRDDBFile.MatchString(base):
+		e.extractKRDDB(c, raw)
 	}
 	return c.segments, nil
 }
@@ -162,14 +186,27 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 	if rxPluginsFile.MatchString(base) {
 		return e.injectPluginsJs(base, originalData, segments)
 	}
+	if isCSVFile(base) {
+		return e.injectUskCSV(filePath, originalData, segments)
+	}
+	if isHTMLFile(base) {
+		return e.injectHTML(base, originalData, segments)
+	}
 
 	type edit struct {
 		sp     rpgtext.Span
 		target string
 	}
 	edits := make(map[string][]edit)
+	nested := make(map[string][]pluginEdit)
 	for _, s := range segments {
 		if !s.IsResolved() || s.Target() == s.Source() || !strings.HasPrefix(s.ID(), base+"#") {
+			continue
+		}
+		if raw, ok := s.ContextValue("pointers"); ok {
+			if chain, ok := raw.([]string); ok && len(chain) > 1 {
+				nested[chain[0]] = append(nested[chain[0]], newPluginEdit(s, chain[1:]))
+			}
 			continue
 		}
 		ptr, ok := s.ContextValue("pointer")
@@ -185,7 +222,7 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 		}
 		edits[ptr.(string)] = append(edits[ptr.(string)], ed)
 	}
-	if len(edits) == 0 {
+	if len(edits) == 0 && len(nested) == 0 {
 		return originalData, nil
 	}
 
@@ -212,6 +249,17 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 			value = value[:ed.sp.Start] + ed.sp.Encode(ed.target) + value[ed.sp.End:]
 		}
 		replacements[ptr] = value
+	}
+	for ptr, list := range nested {
+		inner, ok := original[ptr]
+		if !ok {
+			continue
+		}
+		updated, err := applyPluginEdits([]byte(inner), list)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inject json %s: %w", base, err)
+		}
+		replacements[ptr] = string(updated)
 	}
 
 	out, err := jsonedit.ReplaceStrings(originalData, replacements)
@@ -313,8 +361,8 @@ func forEachEntry(container any, fn func(key string, value any)) {
 }
 
 func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix string, list []any) {
-	for cmdIdx, cmdRaw := range list {
-		cmd, ok := cmdRaw.(map[string]any)
+	for cmdIdx := 0; cmdIdx < len(list); cmdIdx++ {
+		cmd, ok := list[cmdIdx].(map[string]any)
 		if !ok {
 			continue
 		}
@@ -344,6 +392,10 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 			if text, ok := param(0); ok {
 				c.addSpans(id, ptr+"/0", rpgtext.ShowTextSpans(text), model.KindDialogue, ctx)
 			}
+		case CodeComment, CodeCommentMore:
+			if text, ok := param(0); ok {
+				c.addSpans(id, ptr+"/0", rpgtext.NoteSpans(text), model.KindDialogue, ctx)
+			}
 		case CodeShowName:
 			// O parâmetro 0 é o arquivo da face; o MZ guarda o locutor no índice 4.
 			for i := 1; i < len(params); i++ {
@@ -363,43 +415,37 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 			if choices, ok := params[0].([]any); ok {
 				for cIdx, cRaw := range choices {
 					if text, ok := cRaw.(string); ok {
-						if sp, ok := rpgtext.ChoiceSpan(text); ok {
-							c.addSpan(fmt.Sprintf("%s/choice:%d", id, cIdx), fmt.Sprintf("%s/0/%d", ptr, cIdx), sp, model.KindChoice, ctx())
-						}
+						c.addSpans(fmt.Sprintf("%s/choice:%d", id, cIdx), fmt.Sprintf("%s/0/%d", ptr, cIdx), rpgtext.ChoiceSpans(text), model.KindChoice, ctx)
 					}
 				}
 			}
 		case CodeChoiceBranch:
 			if text, ok := param(1); ok {
-				if sp, ok := rpgtext.ChoiceSpan(text); ok {
-					c.addSpan(id, ptr+"/1", sp, model.KindChoice, ctx())
-				}
+				c.addSpans(id, ptr+"/1", rpgtext.ChoiceSpans(text), model.KindChoice, ctx)
 			}
-		case CodeScript, CodeScriptMore:
+		case CodeScript:
+			if text, ok := param(0); ok {
+				consumed := e.extractScriptBlock(c, idPrefix, ptrPrefix, list, cmdIdx, text)
+				cmdIdx += consumed
+			}
+		case CodeScriptMore:
 			if text, ok := param(0); ok {
 				c.addSpans(id, ptr+"/0", rpgtext.ScriptSpans(text), model.KindScript, ctx)
 			}
 		case CodePluginMV:
 			if text, ok := param(0); ok {
-				if sp, ok := rpgtext.PluginMVSpan(text); ok {
-					c.addSpan(id, ptr+"/0", sp, model.KindScript, ctx())
-				}
+				c.addSpans(id, ptr+"/0", rpgtext.PluginMVSpans(text), model.KindScript, ctx)
 			}
 		case CodePluginMZ:
 			if len(params) > 3 {
 				if args, ok := params[3].(map[string]any); ok {
-					for _, key := range rpgtext.MZPluginTextKeys(args) {
-						text := args[key].(string)
-						c.addSpan(id+"/"+key, ptr+"/3/"+jsonedit.EscapePointer(key), rpgtext.Whole(text), model.KindScript, ctx())
-					}
+					c.addPluginArgs(id, ptr+"/3", args, ctx)
 				}
 			}
 		case CodeControlVars:
 			if len(params) >= 5 && params[3] == float64(4) {
 				if text, ok := param(4); ok {
-					if sp, ok := rpgtext.ControlVarSpan(text); ok {
-						c.addSpan(id, ptr+"/4", sp, model.KindScript, ctx())
-					}
+					c.addSpans(id, ptr+"/4", rpgtext.ControlVarSpans(text), model.KindScript, ctx)
 				}
 			}
 		case CodeSetMoveRoute:
@@ -419,6 +465,106 @@ func (e *MVExtractor) extractCommandList(c *collector, idPrefix, ptrPrefix strin
 				c.addSpans(id, ptr+"/0/parameters/0", rpgtext.ScriptSpans(script), model.KindScript, ctx)
 			}
 		}
+	}
+}
+
+// extractScriptBlock une um comando Script (355) às suas linhas de continuação
+// (655) para reconhecer chamadas multilinha (ex.: $gameVariables.setValue) e
+// devolve quantos comandos 655 consecutivos foram consumidos.
+func (e *MVExtractor) extractScriptBlock(c *collector, idPrefix, ptrPrefix string, list []any, startIdx int, firstLine string) int {
+	type scriptLine struct {
+		cmdIdx int
+		code   int
+		start  int
+		end    int
+	}
+	var b strings.Builder
+	b.WriteString(firstLine)
+	lines := []scriptLine{{cmdIdx: startIdx, code: CodeScript, start: 0, end: len(firstLine)}}
+
+	consumed := 0
+	for next := startIdx + 1; next < len(list); next++ {
+		nextCmd, ok := list[next].(map[string]any)
+		if !ok {
+			break
+		}
+		codeFloat, ok := nextCmd["code"].(float64)
+		if !ok || int(codeFloat) != CodeScriptMore {
+			break
+		}
+		nextParams, ok := nextCmd["parameters"].([]any)
+		if !ok || len(nextParams) == 0 {
+			break
+		}
+		lineText, ok := nextParams[0].(string)
+		if !ok {
+			break
+		}
+		b.WriteByte('\n')
+		start := b.Len()
+		b.WriteString(lineText)
+		lines = append(lines, scriptLine{cmdIdx: next, code: CodeScriptMore, start: start, end: b.Len()})
+		consumed++
+	}
+
+	spans := rpgtext.ScriptSpans(b.String())
+	if len(spans) == 0 {
+		return consumed
+	}
+
+	perLine := make([][]rpgtext.Span, len(lines))
+	lineIdx := 0
+	for _, sp := range spans {
+		for lineIdx < len(lines) && sp.Start > lines[lineIdx].end {
+			lineIdx++
+		}
+		if lineIdx >= len(lines) || sp.Start < lines[lineIdx].start || sp.End > lines[lineIdx].end {
+			continue
+		}
+		local := sp
+		local.Start -= lines[lineIdx].start
+		local.End -= lines[lineIdx].start
+		perLine[lineIdx] = append(perLine[lineIdx], local)
+	}
+
+	for i, line := range lines {
+		if len(perLine[i]) == 0 {
+			continue
+		}
+		lineCode := line.code
+		c.addSpans(
+			fmt.Sprintf("%s/cmd:%d", idPrefix, line.cmdIdx),
+			fmt.Sprintf("%s/%d/parameters/0", ptrPrefix, line.cmdIdx),
+			perLine[i],
+			model.KindScript,
+			func() map[string]any { return map[string]any{"code": lineCode} },
+		)
+	}
+	return consumed
+}
+
+// addPluginArgs extrai os argumentos de texto de um comando de plugin MZ. Um
+// argumento struct ou lista chega como JSON serializado numa string: só as strings
+// de texto dentro dele viram segmento, pelo mesmo caminho dos parâmetros struct do
+// plugins.js, para o tradutor nunca receber chaves, aspas e colchetes do JSON.
+func (c *collector) addPluginArgs(id, ptr string, args map[string]any, ctx func() map[string]any) {
+	plain := make(map[string]any, len(args))
+	for _, key := range sortedKeys(args) {
+		text, isString := args[key].(string)
+		sub, isJSON := nestedJSON(text)
+		if !isString || !isJSON {
+			plain[key] = args[key]
+			continue
+		}
+		if rpgtext.IsTechnicalMZKey(key) {
+			continue
+		}
+		w := pluginWalker{idPrefix: fmt.Sprintf("%s#%s/", c.base, id), kind: model.KindScript}
+		w.walk([]string{ptr + "/" + jsonedit.EscapePointer(key)}, "", key, key, sub, false)
+		c.segments = append(c.segments, w.segments...)
+	}
+	for _, key := range rpgtext.MZPluginTextKeys(plain) {
+		c.addSpan(id+"/"+key, ptr+"/"+jsonedit.EscapePointer(key), rpgtext.Whole(plain[key].(string)), model.KindScript, ctx())
 	}
 }
 
@@ -526,6 +672,73 @@ func (e *MVExtractor) extractSystem(c *collector, raw any) {
 				c.add("terms/messages/"+k, "/terms/messages/"+jsonedit.EscapePointer(k), msg, model.KindMenu, nil)
 			}
 		})
+	}
+}
+
+var (
+	krdDBSections = []string{"actor", "class", "item", "skill", "weapon", "armor", "enemy", "state"}
+	krdDBFields   = []dbField{
+		{"name", model.KindDB},
+		{"nickname", model.KindDB},
+		{"description", model.KindDB},
+		{"description_1st", model.KindDB},
+		{"description_2nd", model.KindDB},
+		{"profile_1st", model.KindDialogue},
+		{"profile_2nd", model.KindDialogue},
+		{"message1", model.KindDialogue},
+		{"message2", model.KindDialogue},
+		{"message3", model.KindDialogue},
+		{"message4", model.KindDialogue},
+	}
+)
+
+// extractKRDMsg extrai as mensagens externas (msg_0.json, msg_1.json...) usadas pelo KRD_MZ_Multilingual.
+func (e *MVExtractor) extractKRDMsg(c *collector, raw any) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	for _, k := range sortedKeys(m) {
+		val, ok := m[k].(string)
+		if !ok {
+			continue
+		}
+		c.addSpans("msg:"+k, "/"+jsonedit.EscapePointer(k), rpgtext.ShowTextSpans(val), model.KindDialogue, func() map[string]any {
+			return map[string]any{"key": k}
+		})
+	}
+}
+
+// extractKRDDB extrai os registros de banco de dados externos (db_0.json, db_1.json...) do KRD_MZ_Multilingual.
+func (e *MVExtractor) extractKRDDB(c *collector, raw any) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	for _, section := range krdDBSections {
+		items, ok := m[section].([]any)
+		if !ok {
+			continue
+		}
+		for i, itemRaw := range items {
+			item, ok := itemRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, f := range krdDBFields {
+				val, ok := item[f.key].(string)
+				if !ok {
+					continue
+				}
+				c.add(
+					fmt.Sprintf("krd:%s:%d/field:%s", section, i, f.key),
+					fmt.Sprintf("/%s/%d/%s", section, i, f.key),
+					val,
+					f.kind,
+					map[string]any{"section": section, "field": f.key},
+				)
+			}
+		}
 	}
 }
 

@@ -104,15 +104,3 @@ func TrIn(l Lang, key string, args ...any) string {
 
 // T traduz key para o idioma global.
 func T(key string, args ...any) string { return TrIn(Current(), key, args...) }
-
-// Table devolve uma cópia da tabela de l já com fallback para PT, para a UI web.
-func Table(l Lang) map[string]string {
-	out := make(map[string]string, len(pt))
-	for k, v := range pt {
-		out[k] = v
-	}
-	for k, v := range tables[l] {
-		out[k] = v
-	}
-	return out
-}

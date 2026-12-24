@@ -2,9 +2,13 @@ package filenames
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 type dictTranslator map[string]string
@@ -120,5 +124,65 @@ func TestMissingAndEmptyInput(t *testing.T) {
 	res, err := Process(context.Background(), dictTranslator{}, t.TempDir(), t.TempDir(), Options{})
 	if err != nil || res.TotalFiles != 0 {
 		t.Errorf("pasta vazia: %+v %v", res, err)
+	}
+}
+
+type failingTranslator struct{}
+
+func (failingTranslator) TranslateBatch(context.Context, []string, string, string) ([]string, error) {
+	return []string{"would-change"}, errors.New("provider failure")
+}
+
+func TestFailedTranslationWritesNothingAndIsNotCounted(t *testing.T) {
+	in, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
+	original := filepath.Join(in, "original.txt")
+	write(t, original, "original content")
+	var logs []string
+	res, err := Process(context.Background(), failingTranslator{}, in, out, Options{
+		Log: func(msg string) { logs = append(logs, msg) },
+	})
+	if !errors.Is(err, ErrTranslationFailed) || res.TotalFiles != 1 || res.TranslatedCount != 0 || len(res.FilesMap) != 0 {
+		t.Fatalf("result = %+v, error = %v", res, err)
+	}
+	if strings.Contains(strings.Join(logs, "\n"), "Arquivos traduzidos:") {
+		t.Errorf("successful summary after translation failure: %v", logs)
+	}
+	if got := read(t, original); got != "original content" {
+		t.Errorf("original content changed: %q", got)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("output directory was created or unreadable: %v", err)
+	}
+}
+
+func TestMessagesFollowTheInterfaceLanguage(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	in := t.TempDir()
+	write(t, filepath.Join(in, "a.txt"), "x")
+
+	for _, tc := range []struct {
+		lang                 i18n.Lang
+		start, done, failure string
+	}{
+		{i18n.PT, "Traduzindo 1 nomes", "Arquivos traduzidos: 1", "erro ao traduzir"},
+		{i18n.EN, "Translating 1 file names", "Files translated: 1", "failed to translate"},
+	} {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			i18n.Set(tc.lang)
+			var logs []string
+			if _, err := Process(t.Context(), dictTranslator{}, in, t.TempDir(), Options{
+				Log: func(msg string) { logs = append(logs, msg) },
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(logs) != 2 || !strings.HasPrefix(logs[0], tc.start) || !strings.HasPrefix(logs[1], tc.done) {
+				t.Errorf("mensagens = %q", logs)
+			}
+			_, err := Process(t.Context(), failingTranslator{}, in, t.TempDir(), Options{})
+			if !errors.Is(err, ErrTranslationFailed) || !strings.HasPrefix(err.Error(), tc.failure) {
+				t.Errorf("erro = %v", err)
+			}
+		})
 	}
 }

@@ -2,8 +2,8 @@ package rpgtext
 
 import (
 	"regexp"
-	"sort"
 	"strings"
+	"unicode"
 )
 
 // Span é um trecho [start, end) de uma string do JSON que vira um segmento. Os
@@ -18,80 +18,17 @@ type Span struct {
 }
 
 const (
-	modeScript     = "script"
-	modeControlVar = "cvar"
+	modeScript            = "script"
+	modeControlVar        = "cvar"
+	modePluginQuoted      = "plugin_quoted"
+	modePluginToken       = "plugin_token"
+	modePluginChoiceToken = "plugin_choice_token"
 )
 
 // Whole é a string inteira como um único trecho.
 func Whole(s string) Span { return Span{Start: 0, End: len(s), Source: s} }
 
 func sub(s string, start, end int) Span { return Span{Start: start, End: end, Source: s[start:end]} }
-
-// --- Mostrar texto (101, 401, 405) e mudanças de nome/perfil (320, 324, 325) ---
-
-var (
-	titleRE  = regexp.MustCompile(`^(?:<<([^<>]*)>>|<([^<>]*)>)(\s*)`)
-	textKeys = []string{"icon:", "secret:", "title:", "name:", "text:", "message:", "text1:", "text2:", "secretText:", "id:"}
-)
-
-// ShowTextSpans segue o ShowTextStrategy do Python: "<Nome>fala" separa título e
-// fala; "name: valor" traduz só o valor; o resto é traduzido inteiro.
-func ShowTextSpans(s string) []Span {
-	if IsTechnicalOrCode(s, Dialogue) {
-		return nil
-	}
-	if m := titleRE.FindStringSubmatchIndex(s); m != nil && !isMarkupTitle(s, m) {
-		ts, te := m[2], m[3]
-		if ts < 0 {
-			ts, te = m[4], m[5]
-		}
-		titleOK := !IsTechnicalOrCode(s[ts:te], Dialogue)
-		bs, be := trimSpan(s, m[1], len(s))
-		if bs == be {
-			if titleOK {
-				return []Span{sub(s, ts, te)}
-			}
-			return nil
-		}
-		if IsTechnicalOrCode(s[bs:be], Dialogue) {
-			return nil
-		}
-		if titleOK {
-			return []Span{sub(s, ts, te), sub(s, bs, be)}
-		}
-		return []Span{sub(s, bs, be)}
-	}
-	for _, key := range textKeys {
-		if !strings.HasPrefix(s, key) {
-			continue
-		}
-		colon := strings.Index(s, ":") + 1
-		bs, be := trimSpan(s, colon, len(s))
-		rest := s[bs:be]
-		lower := strings.ToLower(rest)
-		if bs == be || IsTechnicalOrCode(rest, Dialogue) || IsNumeric(rest) || lower == "true" || lower == "false" {
-			return nil
-		}
-		return []Span{sub(s, bs, be)}
-	}
-	return []Span{Whole(s)}
-}
-
-// markupTags são tags de formatação de mensagem (HTML e plugins como o YEP
-// Message Core) que aparecem no início da fala e não são nome de locutor.
-var markupTags = toSet("b", "i", "u", "s", "br", "center", "left", "right", "wordwrap", "font", "color", "size", "small", "big")
-
-// isMarkupTitle evita tratar "<b>Oi</b>" ou "<WordWrap>" como título "<Nome>".
-func isMarkupTitle(s string, m []int) bool {
-	if m[2] >= 0 {
-		return false
-	}
-	title := s[m[4]:m[5]]
-	if strings.HasPrefix(title, "/") || strings.Contains(title, "=") || markupTags[strings.ToLower(title)] {
-		return true
-	}
-	return strings.Contains(strings.ToLower(s[m[1]:]), "</"+strings.ToLower(title)+">")
-}
 
 func trimSpan(s string, start, end int) (int, int) {
 	for start < end && isSpace(s[start]) {
@@ -105,104 +42,6 @@ func trimSpan(s string, start, end int) (int, int) {
 
 func isSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
-}
-
-// --- Escolhas (102, 402) ---
-
-// ChoiceSpan traduz só o texto da escolha, preservando uma condição inline como
-// show_if(v[1] > 0).
-func ChoiceSpan(s string) (Span, bool) {
-	prefix, body := ParseChoiceCondition(s)
-	if IsTechnicalOrCode(body, Dialogue) {
-		return Span{}, false
-	}
-	start := len(prefix)
-	return sub(s, start, start+len(body)), true
-}
-
-// --- Scripts (355, 655, passo de rota 45) ---
-
-var (
-	originalMessageRE = regexp.MustCompile(`(?i)\$gameScreen\.OriginalMessage\s*\(\s*`)
-	safeCallRE        = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:\$gameMessage\.add|this\.addCommand|this\.setHelpWindowText|TickerManager\.show)\s*\(\s*`),
-		regexp.MustCompile(`(?i)BattleManager\._logWindow\.push\s*\(\s*['"]addText['"]\s*,\s*`),
-		regexp.MustCompile(`(?i)(?:mes|text)\s*=\s*`),
-	}
-	commaRE     = regexp.MustCompile(`^\s*,\s*`)
-	closeCallRE = regexp.MustCompile(`^\s*\)`)
-	subjectRE   = regexp.MustCompile(`\d_t=\d{2,}_subject=`)
-)
-
-// ScriptSpans extrai, de um script JavaScript, só os literais de texto passados a
-// funções conhecidas de mensagem (a safelist do ScriptStrategy do Python).
-func ScriptSpans(script string) []Span {
-	var spans []Span
-	taken := func(start, end int) bool {
-		for _, sp := range spans {
-			if start < sp.End && sp.Start < end {
-				return true
-			}
-		}
-		return false
-	}
-	addLiteral := func(q byte, start, end int) {
-		text := unescapeQuotes(script[start:end])
-		if taken(start, end) || IsTechnicalOrCode(text, Dialogue) {
-			return
-		}
-		spans = append(spans, Span{Start: start, End: end, Source: text, Mode: modeScript, Quote: string(q)})
-	}
-
-	for _, loc := range originalMessageRE.FindAllStringIndex(script, -1) {
-		q1, s1, e1, ok := jsLiteral(script, loc[1])
-		if !ok {
-			continue
-		}
-		c := commaRE.FindStringIndex(script[e1+1:])
-		if c == nil {
-			continue
-		}
-		q2, s2, e2, ok := jsLiteral(script, e1+1+c[1])
-		if !ok {
-			continue
-		}
-		addLiteral(q1, s1, e1)
-		addLiteral(q2, s2, e2)
-	}
-
-	for i, re := range safeCallRE {
-		for _, loc := range re.FindAllStringIndex(script, -1) {
-			q, s, e, ok := jsLiteral(script, loc[1])
-			if !ok {
-				continue
-			}
-			if i == 1 && closeCallRE.FindStringIndex(script[e+1:]) == nil {
-				continue
-			}
-			addLiteral(q, s, e)
-		}
-	}
-
-	if len(spans) == 0 && subjectRE.MatchString(script) {
-		start := strings.Index(script, "_subject=") + len("_subject=")
-		end := len(script)
-		if next := strings.Index(script[start:], "_subject="); next >= 0 {
-			end = start + next
-		}
-		for start < end && script[start] == '"' {
-			start++
-		}
-		for end > start && script[end-1] == '"' {
-			end--
-		}
-		if text := script[start:end]; text != "" && !IsTechnicalOrCode(text, Dialogue) {
-			spans = append(spans, Span{Start: start, End: end, Source: text, Mode: modeScript, Quote: `"`})
-		}
-	}
-
-	sort.Slice(spans, func(i, j int) bool { return spans[i].Start < spans[j].Start })
-	return spans
 }
 
 // jsLiteral lê o literal JS que abre em s[i] e devolve o conteúdo [start, end),
@@ -334,57 +173,42 @@ func (sp Span) Encode(target string) string {
 			return sanitizeScriptLiteral(t, sp.Quote, sp.Source)
 		}
 		return t
+	case modePluginQuoted:
+		// Plugins MV com parseArgs simples (ex.: RevolverChoice) fecham o token na
+		// primeira aspa igual ao delimitador sem interpretar escape \".
+		t := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(target))
+		if sp.Quote == `"` {
+			t = strings.ReplaceAll(t, `"`, `'`)
+		} else if sp.Quote == `'` {
+			t = strings.ReplaceAll(t, `'`, `"`)
+		}
+		return t
+	case modePluginToken:
+		// Game_Interpreter.command356 divide argumentos por espaço ASCII (" ").
+		// Trocar espaços ASCII por NBSP (\u00A0) preserva a contagem de args no MV.
+		t := strings.TrimSpace(target)
+		return strings.NewReplacer("\r\n", "\u00A0", "\n", "\u00A0", "\r", "\u00A0", "\t", "\u00A0", " ", "\u00A0").Replace(t)
+	case modePluginChoiceToken:
+		// Além do split(" ") do MV, escolhas inline (ex.: LL_GalgeChoiceWindowMV) dividem por ','.
+		t := strings.TrimSpace(target)
+		return strings.NewReplacer("\r\n", "\u00A0", "\n", "\u00A0", "\r", "\u00A0", "\t", "\u00A0", " ", "\u00A0", ",", "，").Replace(t)
 	}
 	return target
 }
 
-// --- Comando de plugin MV (356) ---
-
-var pluginMVPrefixes = []*regexp.Regexp{
-	regexp.MustCompile(`^D_TEXT`),
-	regexp.MustCompile(`^addLog`),
-	regexp.MustCompile(`^InformationWindow \d+ Text:`),
-	regexp.MustCompile(`^mes =`),
-}
-
-func PluginMVSpan(s string) (Span, bool) {
-	for _, re := range pluginMVPrefixes {
-		prefix := re.FindString(s)
-		if prefix == "" {
-			continue
+// hasTranslatableLetter garante que o texto contém ao menos uma letra real após
+// remover códigos de controle e escapes literais (\n, \r, \t), descartando
+// literais como "\n" ou "% \n".
+func hasTranslatableLetter(s string) bool {
+	cleaned := StripNestedControlCodes(StripInlineCode(s))
+	cleaned = strings.NewReplacer(`\n`, "", `\r`, "", `\t`, "").Replace(cleaned)
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) {
+			return true
 		}
-		idx := strings.Index(s, prefix+" ")
-		if idx < 0 {
-			continue
-		}
-		start := idx + len(prefix) + 1
-		if IsTechnicalOrCode(s[start:], Dialogue) {
-			return Span{}, false
-		}
-		return sub(s, start, len(s)), true
 	}
-	return Span{}, false
+	return false
 }
-
-// --- Comando de plugin MZ (357) ---
-
-var (
-	mzTechnicalKeys = toSet(
-		"switchTypeEX", "switchIdEX", "targetIdEX", "variableIdEX",
-		"loop", "smooth", "volume", "reload", "autoplay", "finishSwitch",
-		"fileName", "pitch", "pan", "wait", "repeat", "skippable",
-		"WordWrap", "FontFace", "FontSize", "TextSpeed", "AutoColor",
-		"MessageRows", "MessageWidth", "ChoiceLineHeight", "ChoiceRows",
-		"switchType", "variableId", "value", "operation", "operand",
-		"image", "picture", "icon", "se", "bgm", "bgs", "me",
-		"windowPosition", "direction", "id", "animationType", "customPattern",
-		"cellNumber", "frameNumber", "fade", "pictureNumber", "align",
-		"position", "type", "mode", "easing", "color", "opacity", "blendMode",
-	)
-	mzTextKeys     = toSet("text", "message", "description", "title", "name", "label", "tooltip", "help", "content", "body")
-	mzTextSuffixes = []string{"text", "message", "description", "title", "label", "tooltip", "help", "content", "body"}
-	mzCJKRE        = regexp.MustCompile(`[\x{3040}-\x{9fff}]`)
-)
 
 func toSet(items ...string) map[string]bool {
 	m := make(map[string]bool, len(items))
@@ -394,124 +218,40 @@ func toSet(items ...string) map[string]bool {
 	return m
 }
 
-func mzIsTextKey(key string) bool {
-	k := strings.ToLower(key)
-	if mzTextKeys[k] {
+func isJSQuote(b byte) bool { return b == '"' || b == '\'' || b == '`' }
+
+// jsLiteralEnd devolve o índice da aspa que fecha o literal aberto em s[i], ou -1.
+func jsLiteralEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case s[i]:
+			return j
+		}
+	}
+	return -1
+}
+
+// joinsText indica se o código vizinho de um literal apenas o concatena ou
+// seleciona: antes dele vem "+", "?", ":" ou um parêntese de agrupamento; depois,
+// "+", ":", ")" ou o fim da expressão.
+func joinsText(code string, before bool) bool {
+	code = strings.TrimSpace(code)
+	if code == "" {
 		return true
 	}
-	for _, sfx := range mzTextSuffixes {
-		if strings.HasSuffix(k, sfx) {
-			return true
-		}
+	if !before {
+		return strings.ContainsRune("+:);", rune(code[0]))
 	}
-	return false
+	last := code[len(code)-1]
+	if last != '(' {
+		return strings.ContainsRune("+?:", rune(last))
+	}
+	callee := strings.TrimSpace(code[:len(code)-1])
+	if callee == "" {
+		return true
+	}
+	prev := rune(callee[len(callee)-1])
+	return !isWordRune(prev) && !strings.ContainsRune("$)].", prev)
 }
-
-// MZPluginTextKeys segue o PluginStrategyMZ do Python: chaves de texto ou valores
-// com cara de frase (espaço, pontuação ou CJK), nunca chaves técnicas.
-func MZPluginTextKeys(args map[string]any) []string {
-	var keys []string
-	for _, key := range sortedKeys(args) {
-		if mzTechnicalKeys[key] {
-			continue
-		}
-		val, ok := args[key].(string)
-		if !ok {
-			continue
-		}
-		ctx := Param
-		if mzIsTextKey(key) {
-			ctx = Dialogue
-		}
-		if IsTechnicalOrCode(val, ctx) {
-			continue
-		}
-		if mzIsTextKey(key) || strings.Contains(val, " ") || strings.ContainsAny(val, ".,;:!?　、。！？") || mzCJKRE.MatchString(val) {
-			keys = append(keys, key)
-		}
-	}
-	return keys
-}
-
-// --- Controle de variáveis (122) com script ---
-
-var (
-	difficultyRE      = regexp.MustCompile(`(?i)^['"]?\s*(?:easy|normal|hard|very\s*hard|expert|nightmare|hell|beginner|insane|lunatic)\s*['"]?;?$`)
-	asciiIdentifierRE = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
-)
-
-// ControlVarSpan segue o ControlVariablesStrategy do Python: no operando script
-// (params[3] == 4) só literais de texto e frases soltas são traduzidos; enums de
-// dificuldade, identificadores e expressões ficam como estão.
-func ControlVarSpan(val string) (Span, bool) {
-	trimmedAll := strings.TrimSpace(val)
-	if trimmedAll == "" || difficultyRE.MatchString(trimmedAll) {
-		return Span{}, false
-	}
-	lower := strings.ToLower(trimmedAll)
-	if IsTechnicalOrCode(val, Dialogue) || IsNumeric(val) || lower == "true" || lower == "false" {
-		return Span{}, false
-	}
-
-	start, end := trimSpan(val, 0, len(val))
-	for end > start && val[end-1] == ';' {
-		end--
-	}
-	trimmed := val[start:end]
-
-	if len(trimmed) >= 2 && strings.ContainsRune(`"'`+"`", rune(trimmed[0])) && trimmed[len(trimmed)-1] == trimmed[0] {
-		quote := trimmed[:1]
-		inner := unescapeQuotes(trimmed[1 : len(trimmed)-1])
-		if IsTechnicalOrCode(inner, Dialogue) {
-			return Span{}, false
-		}
-		if !cjkRE.MatchString(inner) && isASCII(inner) && (asciiIdentifierRE.MatchString(inner) || !strings.Contains(inner, " ")) {
-			return Span{}, false
-		}
-		return Span{Start: start + 1, End: end - 1, Source: inner, Mode: modeControlVar, Quote: quote}, true
-	}
-
-	if strings.Contains(trimmed, " ") && !strings.ContainsAny(trimmed, "$()=;+[]<>{}") {
-		if cjkRE.MatchString(trimmed) || (!asciiIdentifierRE.MatchString(trimmed) && !IsTechnicalOrCode(trimmed, Dialogue)) {
-			return Span{Start: start, End: end, Source: trimmed, Mode: modeControlVar}, true
-		}
-	}
-	return Span{}, false
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] > 127 {
-			return false
-		}
-	}
-	return true
-}
-
-// --- Notas do banco de dados ---
-
-var noteTagRE = regexp.MustCompile(`(?i)<(Desc|Help|Text|Profile|Message|Info[^:>]*):\s*([^>]+)>`)
-
-// NoteSpans traduz só o conteúdo de tags de nota de texto (<Desc: ...>, <Help: ...>);
-// o resto da nota são diretivas de plugin.
-func NoteSpans(note string) []Span {
-	var spans []Span
-	for _, m := range noteTagRE.FindAllStringSubmatchIndex(note, -1) {
-		s, e := trimSpan(note, m[4], m[5])
-		if s < e && !IsTechnicalOrCode(note[s:e], Dialogue) {
-			spans = append(spans, sub(note, s, e))
-		}
-	}
-	return spans
-}
-
-func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-var cjkRE = regexp.MustCompile(`[\x{3040}-\x{30ff}\x{3400}-\x{4dbf}\x{4e00}-\x{9fff}\x{f900}-\x{faff}\x{ac00}-\x{d7af}]`)

@@ -162,16 +162,33 @@ func (o *OllamaTranslator) translateSingle(ctx context.Context, text, srcLang, t
 		return "", fmt.Errorf("ollama model error: %s", res.Error)
 	}
 
-	cleaned := strings.TrimSpace(res.Response)
-	// Remove aspas adicionadas pelo modelo se envolverem a frase inteira
-	if (strings.HasPrefix(cleaned, "\"") && strings.HasSuffix(cleaned, "\"")) ||
-		(strings.HasPrefix(cleaned, "“") && strings.HasSuffix(cleaned, "”")) {
-		if len(cleaned) >= 2 {
-			cleaned = cleaned[1 : len(cleaned)-1]
+	return stripAddedQuotes(text, strings.TrimSpace(res.Response)), nil
+}
+
+// stripAddedQuotes remove as aspas que o modelo pôs em volta da resposta inteira.
+// Origem entre aspas mantém as da tradução, mesmo em outro estilo: o modelo pode
+// converter 「」 ou «» em “”.
+func stripAddedQuotes(source, reply string) string {
+	source = strings.TrimSpace(source)
+	for _, pair := range [][2]string{{`"`, `"`}, {"“", "”"}, {"‘", "’"}, {"«", "»"}, {"「", "」"}, {"『", "』"}} {
+		if _, quoted := cutQuotes(source, pair[0], pair[1]); quoted {
+			return reply
 		}
 	}
+	for _, pair := range [][2]string{{`"`, `"`}, {"“", "”"}} {
+		inner, quoted := cutQuotes(reply, pair[0], pair[1])
+		// Em `"Oi" e "tchau"` as aspas das pontas são de falas diferentes.
+		if quoted && !strings.ContainsAny(inner, pair[0]+pair[1]) {
+			return inner
+		}
+	}
+	return reply
+}
 
-	return cleaned, nil
+func cutQuotes(s, opening, closing string) (string, bool) {
+	inner, opened := strings.CutPrefix(s, opening)
+	inner, closed := strings.CutSuffix(inner, closing)
+	return inner, opened && closed
 }
 
 // Instruções do tradutor Ollama da versão Python; OLLAMA_CONTEXT_FUNCTION e

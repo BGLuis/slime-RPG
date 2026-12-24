@@ -5,6 +5,14 @@ import "encoding/binary"
 // Criptografia das versões novas do Wolf RPG (Data.wolf do Wolf RPG Editor 3.31+):
 // um XOR por posição, uma cifra de bloco AES-like em modo CTR sobre o início do
 // arquivo e sobre as tabelas, e um segundo XOR por posição para os dados.
+//
+// As variantes do Wolf RPG 3.5 e do editor Pro seguem o UberWolf
+// (https://github.com/Sinflower/UberWolf, Copyright (c) 2023 Sinflower, licença MIT).
+
+// isV35 indica o esquema do Wolf RPG 3.5, comum ou Pro.
+func isV35(version int) bool {
+	return (version >= 0x15E && version < 0x3E8) || version >= 0x3FC
+}
 
 // winRand é o gerador congruencial linear da MSVCRT.
 type winRand struct{ state uint32 }
@@ -102,15 +110,43 @@ type aesCTR struct {
 	iv [16]byte
 }
 
-func newAESCTR(pwd []byte) *aesCTR {
+// newAESCTR deriva chave e IV da senha do cabeçalho. proKey são os 4 bytes da
+// chave do editor Pro (nil fora dele).
+func newAESCTR(pwd, proKey []byte, version int) *aesCTR {
+	var pro [4]byte
+	copy(pro[:], proKey)
 	var key, iv [16]byte
 	for i := 0; i < 15; i++ {
-		key[i] ^= byte(int(pwd[(i*7)%15]) + i*i)
-		iv[i] ^= byte(int(pwd[(i*11)%15]) - i*i)
-		key[15] ^= byte(int(pwd[i]) + i*3)
-		iv[15] ^= byte(int(pwd[i]) + i*5)
+		switch {
+		case isV35(version):
+			p := int(pro[i%4])
+			keyIdx := ((i * (p%5 + 7)) ^ (3 * int(pwd[i]))) % 15
+			ivIdx := ((i * (int(pro[(i+1)%4])%7 + 0xB)) ^ (5 * int(pwd[(i+3)%15]))) % 15
+			key[i] ^= byte(((i ^ p) + int(pwd[keyIdx])<<(i%3)) % 0xFB)
+			iv[i] ^= byte((int(pwd[ivIdx])>>(i%2) + ((i * i) ^ int(pro[(i+2)%4]))) % 0xF6)
+			key[15] ^= byte(7 * (int(pwd[i]) + ((i + 1) ^ p)) % 0xFD)
+			iv[15] ^= byte(11 * int(uint16(int(pwd[i])-((i*2)^int(pro[(i+2)%4])))))
+		case version == 0x3F2:
+			key[i] ^= byte((int(pwd[(i*7)%15]) + int(pro[i&3])) * i * i)
+			iv[i] ^= byte(int(pwd[(i*11)%15]) + int(pro[(i+2)%4]) - i*i)
+			key[15] ^= byte(i*3 + int(pwd[i]) + int(pro[i&3]))
+			iv[15] ^= byte(i*5 + int(pwd[i]) + int(pro[(i+2)%4]))
+		default:
+			key[i] ^= byte(int(pwd[(i*7)%15]) + i*i)
+			iv[i] ^= byte(int(pwd[(i*11)%15]) - i*i)
+			key[15] ^= byte(int(pwd[i]) + i*3)
+			iv[15] ^= byte(int(pwd[i]) + i*5)
+		}
 	}
+	key[0], key[4], key[8], key[12] = key[0]^pro[0], key[4]^pro[1], key[8]^pro[2], key[12]^pro[3]
+	iv[10], iv[1], iv[4], iv[7] = iv[10]^pro[0], iv[1]^pro[1], iv[4]^pro[2], iv[7]^pro[3]
 	return &aesCTR{rk: aesKeyExpansion(key), iv: iv}
+}
+
+// AESCTR aplica a data o fluxo CTR da cifra AES modificada do Wolf RPG, que o
+// editor Pro também usa nos arquivos de dados.
+func AESCTR(key, iv [16]byte, data []byte) {
+	(&aesCTR{rk: aesKeyExpansion(key), iv: iv}).xor(data)
 }
 
 func (c *aesCTR) xor(data []byte) {
@@ -148,8 +184,10 @@ func calcSalt(key []byte) [128]byte {
 }
 
 // newPosKey deriva a tabela a partir da senha de 15 bytes do cabeçalho. other
-// seleciona a variante que também mistura a chave textual da versão do jogo.
-func newPosKey(pwd, keyString []byte, other bool) *posKey {
+// seleciona a variante que também mistura a chave textual da versão do jogo; a
+// outra mistura proKey, os 4 bytes da chave do editor Pro (nil fora dele).
+func newPosKey(pwd, keyString, proKey []byte, other bool, version int) *posKey {
+	v35 := isV35(version)
 	s0, s1, s2 := int(pwd[2]), int(pwd[5]), int(pwd[12])
 	var s3 byte
 	if !other {
@@ -165,6 +203,9 @@ func newPosKey(pwd, keyString []byte, other bool) *posKey {
 	rng := &winRand{state: uint32(s0*s1 + s2 + int(s3))}
 	var fac [3]int
 	fac[int(s3)%3] = rng.next() % 256
+	if !other && v35 {
+		fac[1] = rng.next() % 0xFB
+	}
 
 	k := &posKey{}
 	for i := 0; i < 256; i++ {
@@ -173,11 +214,37 @@ func newPosKey(pwd, keyString []byte, other bool) *posKey {
 		k[i+256] = byte(fac[1] ^ rn>>8)
 		k[i+512] = byte(fac[2] ^ rn&0xFF)
 	}
-
-	if !other || len(keyString) == 0 {
-		return k
+	if !other && len(proKey) >= 3 {
+		for j := 0; j < 128; j++ {
+			rn := rng.next() & 0xFFFF
+			k[j] ^= s3 ^ proKey[2] ^ byte(rn>>8)
+			k[j+256] ^= s3 ^ proKey[0] ^ byte(rn)
+		}
 	}
-	salt := calcSalt(keyString)
+
+	if other && len(keyString) > 0 {
+		k.mixSalt(calcSalt(keyString), s3, version)
+	}
+	if v35 {
+		// Na 3.5 só os primeiros 256 bytes da tabela valem, e o fluxo usa dois
+		// índices em vez de três: a tabela é reescrita para que xor sirva aos dois.
+		for i := 0; i < 256; i++ {
+			k[256+i] = k[i] ^ byte(7*(256+i))
+			k[512+i] = 0
+		}
+		for i := 0; i < 256; i++ {
+			k[i] ^= byte(7 * i)
+		}
+	}
+	return k
+}
+
+func (k *posKey) mixSalt(salt [128]byte, s3 byte, version int) {
+	modFactor := 7
+	if isV35(version) {
+		s3 += 0x22
+		modFactor = 16
+	}
 	for i := 0; i < 3; i++ {
 		t := int(s3)
 		for j := 0; j < 256; j++ {
@@ -186,7 +253,7 @@ func newPosKey(pwd, keyString []byte, other bool) *posKey {
 			curS2 := int(salt[(j+i)%0x80])
 			curK := int(k[i*256+j])
 			sxk := curS ^ curK
-			round := (curS2 | curS<<8) % 7
+			round := (curS2 | curS<<8) % modFactor
 			newK := sxk
 
 			switch round {
@@ -215,6 +282,14 @@ func newPosKey(pwd, keyString []byte, other bool) *posKey {
 					newK = 0
 					skip = true
 				}
+			case 7:
+				if (round+j)%0x33 == 0 || version >= 0x3FC {
+					newK ^= curS
+				}
+			case 8:
+				if curS%0x1D == 0 || version >= 0x3FC {
+					newK ^= curS
+				}
 			}
 
 			if (j+i)%(curS%5+1) == 0 {
@@ -226,7 +301,6 @@ func newPosKey(pwd, keyString []byte, other bool) *posKey {
 			t += i
 		}
 	}
-	return k
 }
 
 // xor aplica o fluxo de chave a data, que começa na posição start do fluxo.
@@ -238,16 +312,58 @@ func (k *posKey) xor(data []byte, start int) {
 }
 
 // scrambleHeader desfaz a ofuscação dos campos de endereço do cabeçalho de 64 bytes.
-func scrambleHeader(head []byte, pwd []byte) {
-	rng := &winRand{state: uint32(int(pwd[0]) + int(pwd[7])*int(pwd[12]))}
-	for i := 0; i < 4; i++ {
-		base := 4 + i*4
+func scrambleHeader(head []byte, pwd []byte, version int) {
+	rng := &winRand{}
+	words := func(off int) {
 		for j := 3; j >= 0; j-- {
-			off := (base + j) * 2
-			v := binary.LittleEndian.Uint16(head[off:]) ^ uint16(rng.next())
-			binary.LittleEndian.PutUint16(head[off:], v)
+			v := binary.LittleEndian.Uint16(head[off+j*2:]) ^ uint16(rng.next())
+			binary.LittleEndian.PutUint16(head[off+j*2:], v)
 		}
 	}
+	if !isV35(version) {
+		rng.state = uint32(int(pwd[0]) + int(pwd[7])*int(pwd[12]))
+		for off := 8; off < 40; off += 8 {
+			words(off)
+		}
+		return
+	}
+	rng.state = uint32(0xC + int(pwd[9])*int(pwd[10]) + int(pwd[3]))
+	words(8)
+	words(16)
+	r0 := uint64(rng.next()) << 17
+	r1 := uint64(rng.next()) << 31
+	lo := uint32(r0) | uint32(r1) | uint32(rng.next())
+	hi := uint32(r0>>32) | uint32(r1>>32)
+	binary.LittleEndian.PutUint32(head[24:], binary.LittleEndian.Uint32(head[24:])^lo)
+	binary.LittleEndian.PutUint32(head[28:], binary.LittleEndian.Uint32(head[28:])^hi)
+	words(32)
+}
+
+// v35BodySize é quanto do início do contêiner passa pelo AES na 3.5 (nas versões
+// anteriores são sempre 0x400 bytes).
+func v35BodySize(size int64, pwd, proKey []byte, version int) int64 {
+	seed := uint32(int(pwd[2])*int(pwd[4]) + int(pwd[12]))
+	if version >= 0x3FC {
+		seed = uint32(int(proKey[0])*int(proKey[1]) + int(pwd[2])*int(pwd[4]) + int(pwd[11]))
+	}
+	if seed == 0 {
+		seed = 1
+	}
+	next := func() uint32 {
+		seed ^= seed << 11
+		seed ^= seed >> 19
+		seed ^= seed << 7
+		return seed
+	}
+	next()
+	if size >= int64(next()%500+800) {
+		next()
+	}
+	body := size - headerSize
+	if body >= int64(next()%500+800) {
+		body = int64(next()%500 + 800)
+	}
+	return body
 }
 
 // knownKeys são as chaves textuais por versão de criptografia (flags>>16).

@@ -31,15 +31,15 @@ func TestCryptPrimitivesMatchPython(t *testing.T) {
 		pwd[i] = byte(3 + i)
 	}
 	sum := func(k *posKey) string { s := sha256.Sum256(k[:]); return hex.EncodeToString(s[:]) }
-	if got := sum(newPosKey(pwd, []byte("abcdefgh"), true)); got != "46173aadcc24176b54c0624c004de06b75792b788c0a66c58fea62d8b89f5d01" {
+	if got := sum(newPosKey(pwd, []byte("abcdefgh"), nil, true, 0x14B)); got != "46173aadcc24176b54c0624c004de06b75792b788c0a66c58fea62d8b89f5d01" {
 		t.Errorf("posKey (variante com chave) = %s", got)
 	}
-	if got := sum(newPosKey(pwd, []byte("abcdefgh"), false)); got != "f5ee1a34cb6164eca1d7bd661719278d049064df4454a26afa98f037241079ce" {
+	if got := sum(newPosKey(pwd, []byte("abcdefgh"), nil, false, 0x14B)); got != "f5ee1a34cb6164eca1d7bd661719278d049064df4454a26afa98f037241079ce" {
 		t.Errorf("posKey (variante simples) = %s", got)
 	}
 
 	buf := make([]byte, 40)
-	newAESCTR(pwd).xor(buf)
+	newAESCTR(pwd, nil, 0x14B).xor(buf)
 	if got := hex.EncodeToString(buf); got != "a88e7c9089b76419298d8ad69004d73ec6f01c466db9a8af934d9ebc072cf0ff51a6dfabec1cc6a7" {
 		t.Errorf("fluxo AES = %s", got)
 	}
@@ -48,7 +48,7 @@ func TestCryptPrimitivesMatchPython(t *testing.T) {
 	for i := range head {
 		head[i] = byte(i)
 	}
-	scrambleHeader(head, pwd)
+	scrambleHeader(head, pwd, 0x14B)
 	if got := hex.EncodeToString(head[:32]); got != "0001020304050607143e920c0d3b140d8c39c877ff4d3f2000116d253a000d2a" {
 		t.Errorf("cabeçalho = %s", got)
 	}

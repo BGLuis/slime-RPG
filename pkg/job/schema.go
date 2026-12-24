@@ -25,6 +25,11 @@ func ExtractorSchema(name string) ConfigSchema {
 			{Key: formats.OptJSONKeys, Label: "Chaves a traduzir", Type: "text",
 				Help: "Nomes separados por vírgula (ex: text,name,description) ou * para todas. Vazio = chaves padrão."},
 		}}
+	case "godot":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptJSONKeys, Label: "Chaves a traduzir", Type: "text",
+				Help: "Nomes separados por vírgula. Vazio = em japonês, chinês, coreano ou russo, todo texto nessa escrita; nos demais idiomas, as chaves padrão do JSON."},
+		}}
 	case "wolfrpg":
 		return ConfigSchema{Fields: []ConfigSchemaField{
 			{Key: formats.OptWolfPreserveTit, Label: "Manter título original", Type: "bool", Default: "true",
@@ -33,6 +38,16 @@ func ExtractorSchema(name string) ConfigSchema {
 				Help: "Nome da fonte a gravar no Game.dat. Vazio = mantém a fonte do jogo."},
 			{Key: formats.OptWolfRepackMode, Label: "Reempacotar Data.wolf", Type: "bool", Default: "false",
 				Help: "false grava os arquivos traduzidos soltos em Data/; true também gera Data/Data.wolf."},
+		}}
+	case "antoolkit":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptUnitySlot, Label: "Slot de idioma (.tjson)", Type: "text", Default: "es",
+				Help: "Slot nativo usado pelo jogo: es, ru, ja ou zh-CN (padrão: es para PT/ES)."},
+		}}
+	case "unityloc":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptUnityLocale, Label: "Idioma do bundle (.bundle)", Type: "text", Default: "",
+				Help: "Bundle StringTable a traduzir/sobrescrever (ex: english, ja, zh-CN). Vazio = automático."},
 		}}
 	}
 	return ConfigSchema{}

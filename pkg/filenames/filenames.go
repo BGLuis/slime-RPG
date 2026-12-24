@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // Translator traduz um lote de textos (pipeline.Translator ou engine.Engine).
@@ -48,8 +50,14 @@ var (
 	}
 
 	// ErrTranslationFailed indica que o tradutor não devolveu um nome por arquivo.
-	ErrTranslationFailed = errors.New("failed to translate file names")
+	ErrTranslationFailed error = translationFailedError{}
 )
+
+// translationFailedError resolve o texto ao ser exibido: o idioma da interface só
+// é definido depois que as variáveis do pacote são criadas.
+type translationFailedError struct{}
+
+func (translationFailedError) Error() string { return i18n.T("filenames_error") }
 
 // Sanitize torna o nome válido em qualquer sistema: troca separadores e
 // caracteres proibidos por "_", remove espaços e pontos das pontas e prefixa
@@ -72,14 +80,14 @@ type fileInfo struct {
 
 // Process traduz os nomes dos arquivos de inputDir e grava as cópias em outputDir.
 func Process(ctx context.Context, tr Translator, inputDir, outputDir string, opts Options) (*Result, error) {
-	logf := func(format string, args ...any) {
+	logf := func(key string, args ...any) {
 		if opts.Log != nil {
-			opts.Log(fmt.Sprintf(format, args...))
+			opts.Log(i18n.T(key, args...))
 		}
 	}
 	res := &Result{OutputDir: outputDir, FilesMap: map[string]string{}}
 	if info, err := os.Stat(inputDir); err != nil || !info.IsDir() {
-		return res, fmt.Errorf("input folder not found: %s", inputDir)
+		return res, errors.New(i18n.T("filenames_no_input", inputDir))
 	}
 
 	var files []fileInfo
@@ -103,11 +111,11 @@ func Process(ctx context.Context, tr Translator, inputDir, outputDir string, opt
 	}
 	res.TotalFiles = len(files)
 	if len(files) == 0 {
-		logf("Nenhum arquivo encontrado na pasta ou subpastas.")
+		logf("filenames_none")
 		return res, nil
 	}
 
-	logf("Traduzindo %d nomes de arquivos...", len(files))
+	logf("filenames_start", len(files))
 	stems := make([]string, len(files))
 	for i, f := range files {
 		stems[i] = f.stem
@@ -158,7 +166,7 @@ func Process(ctx context.Context, tr Translator, inputDir, outputDir string, opt
 		}
 		if !samePath(dst, f.src) {
 			if err := copyFile(f.src, dst); err != nil {
-				logf("Erro ao processar arquivo '%s': %v", f.name, err)
+				logf("filenames_file_fail", f.name, err)
 				continue
 			}
 		}
@@ -183,13 +191,13 @@ func Process(ctx context.Context, tr Translator, inputDir, outputDir string, opt
 			}
 			used[strings.ToLower(orig)] = true
 			if err := copyFile(f.src, filepath.Join(targetDir, orig)); err != nil {
-				logf("Erro ao copiar o original '%s': %v", f.name, err)
+				logf("filenames_keep_fail", f.name, err)
 				continue
 			}
 			res.CopiedOriginals++
 		}
 	}
-	logf("Arquivos traduzidos: %d | Colisões resolvidas: %d | Localização: %s", res.TranslatedCount, res.CollisionsResolved, outputDir)
+	logf("filenames_done", res.TranslatedCount, res.CollisionsResolved, outputDir)
 	return res, nil
 }
 

@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	rpgmaker "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
 )
 
 var (
@@ -18,14 +21,17 @@ var (
 type GameEngine string
 
 const (
-	EngineRPGMakerMZ    GameEngine = "RPG Maker MZ"
-	EngineRPGMakerMV    GameEngine = "RPG Maker MV"
-	EngineRPGMakerVXAce GameEngine = "RPG Maker VX Ace"
-	EngineRPGMakerXP    GameEngine = "RPG Maker XP"
-	EngineWolfRPG       GameEngine = "WOLF RPG"
-	EngineCSV           GameEngine = "CSV"
-	EngineJSON          GameEngine = "JSON"
-	EngineUnknown       GameEngine = "Desconhecido"
+	EngineRPGMakerMZ        GameEngine = "RPG Maker MZ"
+	EngineRPGMakerMV        GameEngine = "RPG Maker MV"
+	EngineRPGMakerVXAce     GameEngine = "RPG Maker VX Ace"
+	EngineRPGMakerXP        GameEngine = "RPG Maker XP"
+	EngineWolfRPG           GameEngine = "WOLF RPG"
+	EngineUnityANToolkit    GameEngine = "Unity (ANToolkit)"
+	EngineUnityLocalization GameEngine = "Unity (Localization)"
+	EngineGodot             GameEngine = "Godot"
+	EngineCSV               GameEngine = "CSV"
+	EngineJSON              GameEngine = "JSON"
+	EngineUnknown           GameEngine = "Desconhecido"
 )
 
 // MetaRecord reflete o arquivo .slime/meta.json criado após cada tradução.
@@ -70,48 +76,8 @@ func Detect(targetPath string) (*DetectionResult, error) {
 
 	// 1. Arquivo direto
 	if !info.IsDir() {
-		ext := strings.ToLower(filepath.Ext(cleanPath))
-		switch ext {
-		case ".csv":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineCSV,
-				ProbableLang: "en",
-				FileCount:    1,
-				Description:  "Planilha de localização CSV",
-			}, nil
-		case ".json":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineJSON,
-				ProbableLang: "en",
-				FileCount:    1,
-				Description:  "Arquivo de textos JSON",
-			}, nil
-		case ".mps":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineWolfRPG,
-				ProbableLang: "ja",
-				FileCount:    1,
-				Description:  "Mapa binário do WOLF RPG",
-			}, nil
-		case ".rvdata2":
-			return &DetectionResult{
-				GamePath:     cleanPath,
-				GameName:     gameName,
-				DataDir:      filepath.Dir(cleanPath),
-				Engine:       EngineRPGMakerVXAce,
-				ProbableLang: "ja",
-				FileCount:    1,
-				Description:  "Arquivo binário RPG Maker VX Ace",
-			}, nil
+		if res := detectDirectFile(cleanPath, gameName); res != nil {
+			return res, nil
 		}
 	}
 
@@ -136,89 +102,10 @@ func Detect(targetPath string) (*DetectionResult, error) {
 		}
 	}
 
-	// Detecta RPG Maker MV / MZ
-	candidatesMVMZ := []string{
-		filepath.Join(cleanPath, "www", "data"),
-		filepath.Join(cleanPath, "data"),
-		cleanPath,
-	}
-	for _, dir := range candidatesMVMZ {
-		if hasFile(dir, "System.json") {
-			res.DataDir = dir
-			if hasFile(filepath.Join(cleanPath, "js"), "rmmz_core.js") || hasFile(cleanPath, "package.json") {
-				res.Engine = EngineRPGMakerMZ
-			} else {
-				res.Engine = EngineRPGMakerMV
-			}
-			res.FileCount = countFiles(dir, ".json")
-			res.ProbableLang, res.LangDetectionConfidence = sampleLanguage(dir, ".json")
-			res.Description = string(res.Engine) + " · dados em " + filepath.Base(dir)
-			return res, nil
+	for _, detect := range engineDetectors {
+		if found := detect(*res); found != nil {
+			return found, nil
 		}
-	}
-
-	// Detecta WOLF RPG
-	candidatesWolf := []string{
-		filepath.Join(cleanPath, "Data", "MapData"),
-		filepath.Join(cleanPath, "Data", "BasicData"),
-		filepath.Join(cleanPath, "Data"),
-		cleanPath,
-	}
-	for _, dir := range candidatesWolf {
-		if hasFile(dir, "CommonEvent.dat") || hasFile(dir, "DataBase.dat") || countFiles(dir, ".mps") > 0 || countFiles(dir, ".wolf") > 0 {
-			res.DataDir = dir
-			res.Engine = EngineWolfRPG
-			res.FileCount = countFiles(dir, ".mps") + countFiles(dir, ".dat") + countFiles(dir, ".wolf")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
-			res.Description = "WOLF RPG · dados em " + filepath.Base(dir)
-			return res, nil
-		}
-	}
-
-	// Detecta RPG Maker VX Ace / XP / VX
-	candidatesRV := []string{
-		filepath.Join(cleanPath, "Data"),
-		cleanPath,
-	}
-	for _, dir := range candidatesRV {
-		if countFiles(dir, ".rvdata2") > 0 {
-			res.DataDir = dir
-			res.Engine = EngineRPGMakerVXAce
-			res.FileCount = countFiles(dir, ".rvdata2")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
-			res.Description = "RPG Maker VX Ace · dados em " + filepath.Base(dir)
-			return res, nil
-		}
-		if countFiles(dir, ".rxdata") > 0 {
-			res.DataDir = dir
-			res.Engine = EngineRPGMakerXP
-			res.FileCount = countFiles(dir, ".rxdata")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
-			res.Description = "RPG Maker XP · dados em " + filepath.Base(dir)
-			return res, nil
-		}
-	}
-
-	// Detecta CSVs ou JSONs soltos
-	csvCount := countFiles(cleanPath, ".csv")
-	if csvCount > 0 {
-		res.Engine = EngineCSV
-		res.FileCount = csvCount
-		res.ProbableLang = "en"
-		res.Description = "Diretório de planilhas CSV"
-		return res, nil
-	}
-
-	jsonCount := countFiles(cleanPath, ".json")
-	if jsonCount > 0 {
-		res.Engine = EngineJSON
-		res.FileCount = jsonCount
-		res.ProbableLang = "en"
-		res.Description = "Diretório de arquivos JSON"
-		return res, nil
 	}
 
 	return res, nil
@@ -236,7 +123,7 @@ func deriveGameName(cleanPath string) string {
 		base := filepath.Base(dir)
 		parent := filepath.Dir(dir)
 		lower := strings.ToLower(base)
-		if (lower != "data" && lower != "www") || parent == dir {
+		if (lower != "data" && lower != "www" && !strings.HasSuffix(lower, "_data")) || parent == dir {
 			break
 		}
 		dir = parent
@@ -296,40 +183,88 @@ func countFiles(dir, ext string) int {
 	return count
 }
 
-func sampleLanguage(dir, ext string) (string, int) {
+// Limites, em bytes, da amostra usada para descobrir o idioma.
+const (
+	maxLanguageSample = 64 << 10
+	// Um só arquivo com muito texto sem traduzir não pode decidir pelo jogo inteiro.
+	maxLanguageSamplePerFile = maxLanguageSample / 8
+	// Jogos com mapas grandes e pouco texto levariam segundos para ser lidos inteiros.
+	maxLanguageRead = 8 << 20
+)
+
+// sampleRPGMakerLanguage descobre o idioma pelos textos que o extrator traduziria.
+// O JSON cru não serve: patches de tradução deixam o idioma original em notas,
+// nomes de evento e campos extras que o jogo não mostra.
+func sampleRPGMakerLanguage(dir string) (string, int) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "en", 50
 	}
 
-	cjkCount := 0
-	latinCount := 0
-
+	extractor := rpgmaker.NewMVExtractor()
+	var sample strings.Builder
+	read := 0
 	for _, e := range entries {
-		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ext) {
-			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-			if err != nil {
-				continue
-			}
-			sample := string(data)
-			if len(sample) > 5000 {
-				sample = sample[:5000]
-			}
-			for _, r := range sample {
-				if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
-					cjkCount++
-				} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-					latinCount++
-				}
-			}
-			if cjkCount >= 5 || latinCount > 50 {
+		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".json") || !extractor.CanHandle(e.Name()) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		segments, err := extractor.Extract(e.Name(), data)
+		if err != nil {
+			continue
+		}
+		read += len(data)
+		fileLimit := sample.Len() + maxLanguageSamplePerFile
+		for _, s := range segments {
+			if sample.Len() >= fileLimit {
 				break
 			}
+			sample.WriteString(rpgtext.StripNestedControlCodes(s.Source()))
+			sample.WriteByte('\n')
+		}
+		if sample.Len() >= maxLanguageSample || (read >= maxLanguageRead && sample.Len() > 0) {
+			break
 		}
 	}
 
-	if cjkCount >= 5 {
-		return "ja", 96
+	// Um jogo já traduzido ainda traz textos soltos no idioma original. O peso 3
+	// compensa as palavras em alfabeto latino, que usam mais letras.
+	han, kana, hangul, latin := countScripts(sample.String())
+	if latin > 3*(han+kana+hangul) {
+		return "en", 80
 	}
-	return "en", 80
+	return languageOf(sample.String())
+}
+
+func languageOf(sample string) (string, int) {
+	han, kana, hangul, _ := countScripts(sample)
+	switch {
+	case kana >= 3 || (kana > 0 && han+kana >= 5):
+		return "ja", 96
+	case hangul >= 5:
+		return "ko", 96
+	case han >= 5:
+		return "zh-CN", 92
+	default:
+		return "en", 80
+	}
+}
+
+func countScripts(sample string) (han, kana, hangul, latin int) {
+	for _, r := range sample {
+		switch {
+		case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+			kana++
+		case unicode.Is(unicode.Hangul, r):
+			hangul++
+		case unicode.Is(unicode.Han, r):
+			han++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			latin++
+		}
+	}
+	return han, kana, hangul, latin
 }

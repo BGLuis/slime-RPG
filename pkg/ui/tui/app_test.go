@@ -10,6 +10,8 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
+	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -200,6 +202,10 @@ func TestConfigureNavigatesByFocusedRow(t *testing.T) {
 		t.Error("atalhos s/d/x não podem agir enquanto se digita num campo")
 	}
 
+	key(tea.KeyUp) // verificação pós-tradução
+	if m.focusedRow().kind != rowCheck {
+		t.Fatalf("esperava foco em rowCheck, está em %v", m.focusedRow().kind)
+	}
 	key(tea.KeyUp) // incremental: proxies não aparece fora do Google
 	if m.focusedRow().kind != rowIncremental {
 		t.Fatalf("esperava foco em incremental, está em %v", m.focusedRow().kind)
@@ -257,6 +263,26 @@ func TestViewsFitTerminalWidth(t *testing.T) {
 	}
 }
 
+// A mensagem termina com o que fazer; cortada na largura do terminal, perderia isso.
+func TestResultShowsWholeProviderFailure(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	for _, l := range i18n.Supported {
+		i18n.Set(l)
+		for _, runErr := range []error{provider.ErrCircuitBreakerOpen, job.ErrRateLimited, job.ErrProxiesLimited} {
+			for _, width := range []int{minContentWidth, 80} {
+				m := NewModel(t.TempDir())
+				m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+				m.view, m.runErr = ViewResult, runErr
+				out := ansi.Strip(m.View())
+				if !strings.Contains(strings.Join(strings.Fields(out), " "), session.RunErrorText(runErr)) {
+					t.Errorf("%s, %d colunas: mensagem cortada:\n%s", l, width, out)
+				}
+			}
+		}
+	}
+}
+
 func TestViewKeepsHeaderWhenTerminalIsShort(t *testing.T) {
 	game, _ := writeGame(t)
 	m := NewModel(game)
@@ -269,5 +295,28 @@ func TestViewKeepsHeaderWhenTerminalIsShort(t *testing.T) {
 	}
 	if !strings.Contains(out, "Slime") || !strings.Contains(out, "enter") {
 		t.Error("cabeçalho e rodapé precisam continuar visíveis")
+	}
+}
+
+func TestReviewShowsDetailsInShortTerminal(t *testing.T) {
+	game, _ := writeGame(t)
+	m := NewModel(game)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 22})
+	m.view = ViewReviewing
+	m.selectedFilter = 1
+	for i := 0; i < 15; i++ {
+		m.reviewItems = append(m.reviewItems, job.ReviewItem{
+			ID:     "Armors.json#item:" + string(rune('a'+i)),
+			File:   "Armors.json",
+			Source: "大盾",
+			Target: "大盾",
+			Status: "partial",
+		})
+	}
+	out := ansi.Strip(m.View())
+	for _, want := range []string{"1/15", "[Armors.json]", "Arquivo:", "Origem:", "Tradução:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("esperava %q na tela de revisão:\n%s", want, out)
+		}
 	}
 }

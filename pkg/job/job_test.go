@@ -8,6 +8,7 @@ import (
 
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/model"
+	"github.com/BGLuis/slime-rpg/pkg/validator"
 )
 
 func TestJob_SnapshotAndEstimate(t *testing.T) {
@@ -95,5 +96,59 @@ func TestJob_PauseResume(t *testing.T) {
 	j.Resume()
 	if j.isPaused {
 		t.Errorf("expected job to be resumed")
+	}
+}
+
+func TestMatchesPreexistingRuntimeErrors(t *testing.T) {
+	asset404 := validator.Issue{
+		Severity: validator.SeverityError,
+		Category: validator.CategoryAsset,
+		File:     "img/screen_controls/ok.png",
+		Message:  "HTTP 404 ao carregar recurso no boot/runtime: img/screen_controls/ok.png",
+	}
+	origRep := &validator.Report{
+		RuntimeRan: true,
+		Issues:     []validator.Issue{asset404},
+	}
+
+	// Erro 404 de boot idêntico ao do original não deve reprovar o job.
+	curSame := &validator.Report{
+		RuntimeRan: true,
+		Issues:     []validator.Issue{asset404},
+	}
+	if !matchesPreexistingRuntimeErrors(curSame, origRep) {
+		t.Error("esperava reconhecer 404 pré-existente de runtime como pré-existente")
+	}
+
+	// Novo SyntaxError introduzido pela tradução deve reprovar o job.
+	curNewJS := &validator.Report{
+		RuntimeRan: true,
+		Issues: []validator.Issue{
+			asset404,
+			{
+				Severity: validator.SeverityError,
+				Category: validator.CategoryRuntime,
+				Message:  "Exceção JavaScript em runtime: SyntaxError: Unexpected identifier 'verdadeiro'",
+			},
+		},
+	}
+	if matchesPreexistingRuntimeErrors(curNewJS, origRep) {
+		t.Error("novo SyntaxError não pode ser tratado como pré-existente")
+	}
+
+	// Erro estático de script nunca pode ser ignorado como pré-existente.
+	curScript := &validator.Report{
+		RuntimeRan: true,
+		Issues: []validator.Issue{
+			{
+				Severity: validator.SeverityError,
+				Category: validator.CategoryScript,
+				File:     "js/plugins.js",
+				Message:  "sintaxe JavaScript inválida",
+			},
+		},
+	}
+	if matchesPreexistingRuntimeErrors(curScript, origRep) {
+		t.Error("erro de script não pode ser tratado como pré-existente")
 	}
 }

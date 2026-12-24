@@ -265,6 +265,28 @@ func TestFallback_AllRateLimitedWithPoolEnabledSurfacesRateLimit(t *testing.T) {
 	}
 }
 
+// Depois do 429 as requisições vão pelos proxies. A falha de um proxy morto não pode
+// passar por provedor fora do ar enquanto o IP direto continua bloqueado.
+func TestFallback_DeadProxiesDuringCooldownSurfaceRateLimit(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	for _, blocked := range []bool{true, false} {
+		pm := proxy.NewManager(true, []string{dead.URL, dead.URL + "/2", dead.URL + "/3", dead.URL + "/4"})
+		if blocked {
+			pm.ReportDirectRateLimit()
+		}
+		tr, log := newChain(t, pm, status(500), status(500), status(500))
+
+		_, err := tr.TranslateBatch(context.Background(), []string{"Hello"}, "en", "pt")
+		if got := errors.Is(err, provider.ErrRateLimited); err == nil || got != blocked {
+			t.Errorf("IP bloqueado=%v: err = %v", blocked, err)
+		}
+		if usedDirect := log.String() != ""; usedDirect == blocked {
+			t.Errorf("IP bloqueado=%v: requisições diretas = %q", blocked, log)
+		}
+	}
+}
+
 func TestFallback_BatchPathStillUsesGtxDelimiterOnSuccess(t *testing.T) {
 	tr, log := newChain(t, nil, gtxHandler(), status(500), status(500))
 
