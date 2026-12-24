@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path"
@@ -453,4 +454,113 @@ func TestDeeplyNestedSignatureIsNotSerialized(t *testing.T) {
 	if _, ok := r.peek(); ok {
 		t.Error("a leitura deveria parar no limite")
 	}
+}
+
+// writeGameWithCycle grava o jogo com count classes serializáveis, cada uma com um
+// campo de cada uma das outras, e um campo da primeira em Dialogue e em T.Holder.
+func writeGameWithCycle(t *testing.T, count int) (root string) {
+	t.Helper()
+	field := func(class int) unitytest.Field {
+		name := fmt.Sprintf("C%d", class)
+		return unitytest.Field{Name: name, Flags: unitytest.FieldPublic, Type: unitytest.Class("T." + name)}
+	}
+	return writeGameWith(t, func(a *unitytest.Assembly) {
+		if a.Name != "Assembly-CSharp" {
+			return
+		}
+		for i := range a.Types {
+			if a.Types[i].Name == "Asuna.Dialogues.Dialogue" {
+				a.Types[i].Fields = append(a.Types[i].Fields, field(0))
+			}
+		}
+		types := []unitytest.Type{{Name: "T.Holder", Flags: unitytest.TypePublic, Base: "UnityEngine.MonoBehaviour",
+			Fields: []unitytest.Field{field(0)}}}
+		for i := range count {
+			var others []unitytest.Field
+			for j := range count {
+				if j != i {
+					others = append(others, field(j))
+				}
+			}
+			types = append(types, unitytest.Type{Name: fmt.Sprintf("T.C%d", i),
+				Flags: unitytest.TypePublic | unitytest.TypeSerializable, Base: "System.Object", Fields: others})
+		}
+		a.Types = append(types, a.Types...)
+	})
+}
+
+// Classes que se referenciam são C# válido, mas os caminhos entre elas se multiplicam:
+// quatro já esgotavam a memória, o que encerra o processo.
+func TestClassesInACycleHaveALimitedTree(t *testing.T) {
+	countNodes := func(root *TypeNode) (nodes int) {
+		var visit func(*TypeNode)
+		visit = func(n *TypeNode) {
+			nodes++
+			for _, c := range n.Children {
+				visit(c)
+			}
+		}
+		visit(root)
+		return nodes
+	}
+	load := func(t *testing.T, root string) *MetadataPool {
+		pool, err := LoadMetadataPool(filepath.Join(root, "Game_Data", "Managed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pool
+	}
+	for _, tc := range []struct{ classes, nodes int }{{2, 24}, {3, 86_231}} {
+		t.Run(fmt.Sprintf("%d classes cabem", tc.classes), func(t *testing.T) {
+			node, err := load(t, writeGameWithCycle(t, tc.classes)).GetMonoBehaviourNode("Assembly-CSharp", "T.Holder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := countNodes(node); got != tc.nodes {
+				t.Errorf("a árvore tem %d nós, esperava %d", got, tc.nodes)
+			}
+			if tc.classes == 2 {
+				const want = "C0(C1 C1(C0 C0(C1 C1(C0 C0(C1 C1(C0 C0(C1 C1(C0 C0(C1 C1(C0 C0(C1 C1)))))))))))"
+				if got := describeNodeType(node.Children[len(node.Children)-1]); got != want {
+					t.Errorf("a árvore é %s, esperava %s", got, want)
+				}
+			}
+		})
+	}
+
+	t.Run("4 classes são um erro", func(t *testing.T) {
+		root := writeGameWithCycle(t, 4)
+		pool := load(t, root)
+		build := func() (used uint64) {
+			var node *TypeNode
+			var err error
+			used = allocatedBytes(func() { node, err = pool.GetMonoBehaviourNode("Assembly-CSharp", "T.Holder") })
+			if err == nil || node != nil {
+				t.Errorf("GetMonoBehaviourNode = %v, %v; esperava só o erro", node, err)
+			}
+			return used
+		}
+		if used := build(); used > 256<<20 {
+			t.Errorf("alocou %d bytes até o limite", used)
+		}
+		if used := build(); used > 1<<20 {
+			t.Errorf("alocou %d bytes para repetir o erro", used)
+		}
+		if _, err := pool.GetMonoBehaviourNode("Assembly-CSharp", "Asuna.Core.SignatureProbe"); err != nil {
+			t.Errorf("o limite de uma classe afetou outra: %v", err)
+		}
+
+		// Os textos das classes que não estão no ciclo continuam sendo lidos.
+		raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc translationJson
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.UILocalizations) != 6 || len(doc.Items) != 5 {
+			t.Errorf("sobraram %d textos de interface e %d itens; esperava 6 e 5", len(doc.UILocalizations), len(doc.Items))
+		}
+	})
 }

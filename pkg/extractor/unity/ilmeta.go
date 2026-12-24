@@ -48,7 +48,16 @@ const (
 type MetadataPool struct {
 	assemblies map[string]*assemblyMeta
 	byFullName map[string]*typeDefInfo // "Asm::Ns.Name" e fallback "Ns.Name"
-	typeCache  map[string]*TypeNode
+	typeCache  map[string]cachedTree
+	// typesRead conta os tipos lidos das assinaturas para a árvore em montagem.
+	typesRead int
+}
+
+// cachedTree guarda também o erro, porque cada objeto da classe pede a árvore e
+// chegar ao limite leva centenas de milissegundos.
+type cachedTree struct {
+	root *TypeNode
+	err  error
 }
 
 type assemblyMeta struct {
@@ -105,7 +114,7 @@ func LoadMetadataPool(managedDir string) (*MetadataPool, error) {
 	pool := &MetadataPool{
 		assemblies: make(map[string]*assemblyMeta),
 		byFullName: make(map[string]*typeDefInfo),
-		typeCache:  make(map[string]*TypeNode),
+		typeCache:  make(map[string]cachedTree),
 	}
 
 	entries, err := os.ReadDir(managedDir)
@@ -148,17 +157,23 @@ func (p *MetadataPool) findType(asmName, fullName string) *typeDefInfo {
 	return p.byFullName[fullName]
 }
 
+// maxTreeTypes limita os tipos lidos para uma árvore, porque o limite de repetições
+// vale por classe e, entre classes que se referenciam, os caminhos se multiplicam.
+// Três classes em ciclo com cinco textos cada ainda cabem (uns 600 mil tipos, 170 MB).
+const maxTreeTypes = 750_000
+
 // GetMonoBehaviourNode gera o TypeNode completo de um MonoBehaviour/ScriptableObject.
 func (p *MetadataPool) GetMonoBehaviourNode(asmName, fullName string) (*TypeNode, error) {
 	cacheKey := strings.ToLower(strings.TrimSuffix(asmName, ".dll")) + "::" + fullName
-	if n, ok := p.typeCache[cacheKey]; ok {
-		return n, nil
+	if tree, ok := p.typeCache[cacheKey]; ok {
+		return tree.root, tree.err
 	}
 	td := p.findType(asmName, fullName)
 	if td == nil {
 		return nil, fmt.Errorf("type %s (%s) not found in Managed metadata", fullName, asmName)
 	}
 
+	p.typesRead = 0
 	root := &TypeNode{
 		Type: td.name,
 		Name: "Base",
@@ -179,7 +194,12 @@ func (p *MetadataPool) GetMonoBehaviourNode(asmName, fullName string) (*TypeNode
 		root.Children = append(root.Children, children...)
 	}
 
-	p.typeCache[cacheKey] = root
+	if p.typesRead > maxTreeTypes {
+		err := fmt.Errorf("type tree of %s (%s) exceeds %d types: its classes reference each other too many times", fullName, asmName, maxTreeTypes)
+		p.typeCache[cacheKey] = cachedTree{err: err}
+		return nil, err
+	}
+	p.typeCache[cacheKey] = cachedTree{root: root}
 	return root, nil
 }
 
