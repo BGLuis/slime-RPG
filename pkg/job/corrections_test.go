@@ -632,6 +632,24 @@ func TestWriteCorrectionsRepeatsThePostTranslationCheck(t *testing.T) {
 	}
 }
 
+// O validador localiza os arquivos dentro de www/: o conserto precisa marcar como
+// parcial o arquivo do metadado, e não criar um nome que o job desconhece.
+func TestTheCheckMarksARepairedFileInsideWWWAsPartial(t *testing.T) {
+	game := writeGame(t)
+	correctionsWriteFiles(t, game, map[string]string{"www/js/rpg_core.js": ""})
+	j := correctionsRun(t, baseConfig(game), newMemory(t))
+	j.cfg.ValidateRuntime = true
+	correctionsWriteFiles(t, game, map[string]string{"www/data/System.json": "{quebrado"})
+
+	correctionsApply(t, j, "こんにちは", "Olá")
+	if _, err := j.WriteCorrections(context.Background()); err == nil || !strings.Contains(err.Error(), "www/data/System.json") {
+		t.Errorf("err = %v, esperava o aviso do arquivo revertido", err)
+	}
+	if got := metadata.Load(game).Files["www/data/System.json"].Status; got != metadata.StatusPartial {
+		t.Errorf("arquivo revertido deveria ficar parcial, está %q", got)
+	}
+}
+
 // O Godot descarta um texto sem o "%s" do original: gravado assim, o jogo
 // voltaria ao texto original com a interface dizendo que a correção entrou.
 func TestApplyCorrectionRefusesATextTheFormatDiscards(t *testing.T) {

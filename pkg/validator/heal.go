@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -39,6 +40,7 @@ type HealResult struct {
 // apenas as partes específicas que quebraram o jogo (usando OriginalDir ou .slime/meta.json).
 // Se ctx for cancelado antes do fim, os consertos já concluídos ficam no jogo e voltam
 // em Actions, junto com o erro do contexto; Report é o da última verificação completa.
+// candidateFiles e Actions usam caminhos relativos a gameDir, com o www/ do RPG Maker MV.
 func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []string, logFn func(string)) (*HealResult, error) {
 	origDir := resolveOriginalDir(gameDir, opts.OriginalDir)
 	opts.OriginalDir = origDir
@@ -71,9 +73,19 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 		}
 	}
 
+	webDir, err := filepath.Rel(gameDir, webRoot)
+	if err != nil {
+		return res, err
+	}
+	record := func(actions []HealAction) {
+		for _, act := range actions {
+			act.File = path.Join(filepath.ToSlash(webDir), act.File)
+			res.Actions = append(res.Actions, act)
+		}
+	}
+
 	// 1. Correção cirúrgica pelos problemas estáticos já localizados.
-	actions := healStaticIssues(webRoot, origWebRoot, rep.Issues, emit)
-	res.Actions = append(res.Actions, actions...)
+	record(healStaticIssues(webRoot, origWebRoot, rep.Issues, emit))
 
 	// Revalida após cura estática.
 	rep, err = Validate(ctx, gameDir, opts)
@@ -92,8 +104,15 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 	// 2. Se ainda houver erro de runtime (sem localização estática), isola o arquivo
 	// e os trechos exatos via busca binária contra o backup original.
 	if opts.RunRuntime && rep.RuntimeRan {
-		rtActions := healRuntimeByBisect(ctx, gameDir, webRoot, origWebRoot, opts, candidateFiles, emit)
-		res.Actions = append(res.Actions, rtActions...)
+		candidates := make([]string, 0, len(candidateFiles))
+		for _, file := range candidateFiles {
+			rel, err := filepath.Rel(webDir, filepath.FromSlash(file))
+			if err != nil {
+				return res, err
+			}
+			candidates = append(candidates, rel)
+		}
+		record(healRuntimeByBisect(ctx, gameDir, webRoot, origWebRoot, opts, candidates, emit))
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}

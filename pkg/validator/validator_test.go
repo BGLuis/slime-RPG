@@ -534,6 +534,53 @@ func TestHealCancelledAtAnyPointKeepsOnlyFinishedRepairs(t *testing.T) {
 	}
 }
 
+// O job identifica os arquivos pela pasta do jogo. Num RPG Maker MV eles ficam em www/,
+// e o conserto precisa achar os candidatos ali e devolver os mesmos nomes.
+func TestHealUsesPathsRelativeToTheGameFolder(t *testing.T) {
+	origRunner := runtimeRunner
+	t.Cleanup(func() { runtimeRunner = origRunner })
+	runtimeRunner = func(_ context.Context, webRoot string, _ Options) (*RuntimeResult, error) {
+		out := &RuntimeResult{Ran: true}
+		if raw, _ := os.ReadFile(filepath.Join(webRoot, "data/Map001.json")); strings.Contains(string(raw), "QUEBRA") {
+			out.Issues = append(out.Issues, Issue{Severity: SeverityError, Category: CategoryRuntime, Message: "texto quebrou o jogo"})
+		}
+		return out, nil
+	}
+
+	for _, prefix := range []string{"", "www/"} {
+		t.Run("prefixo "+prefix, func(t *testing.T) {
+			gameDir, origDir := t.TempDir(), t.TempDir()
+			mapRel, systemRel := prefix+"data/Map001.json", prefix+"data/System.json"
+			for _, dir := range []string{gameDir, origDir} {
+				mustWrite(t, filepath.Join(dir, prefix, "js/rpg_core.js"), "")
+			}
+			mustWrite(t, filepath.Join(origDir, mapRel), `["original 0","original 1"]`)
+			mustWrite(t, filepath.Join(gameDir, mapRel), `["traduzido 0","QUEBRA"]`)
+			mustWrite(t, filepath.Join(origDir, systemRel), "{}")
+			mustWrite(t, filepath.Join(gameDir, systemRel), "{quebrado")
+
+			res, err := Heal(context.Background(), gameDir, Options{OriginalDir: origDir, RunRuntime: true}, []string{mapRel, systemRel}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Clean {
+				t.Errorf("o jogo segue com erro: %+v", res.Report.Issues)
+			}
+			if got, _ := os.ReadFile(filepath.Join(gameDir, mapRel)); string(got) != `["traduzido 0","original 1"]` {
+				t.Errorf("mapa = %s", got)
+			}
+			var healed []string
+			for _, act := range res.Actions {
+				healed = append(healed, act.File)
+			}
+			slices.Sort(healed)
+			if !slices.Equal(healed, []string{mapRel, systemRel}) {
+				t.Errorf("arquivos consertados = %v", healed)
+			}
+		})
+	}
+}
+
 // O nome de arquivo de um problema de runtime pode vir da própria página do jogo:
 // o conserto não pode segui-lo para fora da pasta.
 func TestHealIgnoresFilesOutsideTheGame(t *testing.T) {
