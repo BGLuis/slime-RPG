@@ -242,3 +242,35 @@ func TestTMGlossaryRejectsMissingFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestTMWithoutSubcommandCountsEntries(t *testing.T) {
+	db := setupTM(t,
+		memory.Entry{SrcLang: "ja", TgtLang: "pt", SourceText: "勇者", TargetText: "Herói", Engine: "human", Status: memory.StatusReviewed},
+		memory.Entry{SrcLang: "ja", TgtLang: "en", SourceText: "勇者", TargetText: "Hero", Engine: "google", Status: memory.StatusMachine},
+	)
+	code, stdout, stderr := execTM(t)
+	if want := "Translation Memory (" + db + "): 2 entries registered.\n"; code != 0 || stdout != want || stderr != "" {
+		t.Errorf("code=%d stdout=%q stderr=%q, want stdout %q", code, stdout, stderr, want)
+	}
+}
+
+func TestTMUnknownSubcommand(t *testing.T) {
+	setupTM(t)
+	code, stdout, stderr := execTM(t, "zzz")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "Unknown subcommand: tm zzz") {
+		t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+func TestTMReportsUnopenableMemoryBeforeUnknownSubcommand(t *testing.T) {
+	setupTM(t)
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SLIME_MEMORY_DB", filepath.Join(notDir, "memory.db"))
+	code, stdout, stderr := execTM(t, "zzz")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "error opening memory database") {
+		t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
