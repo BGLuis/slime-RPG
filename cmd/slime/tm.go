@@ -26,6 +26,13 @@ func openMemory() (*memory.TranslationMemory, error) {
 	return mem, nil
 }
 
+type tmOptions struct {
+	src, tgt, out, file string
+	engine, status      string
+	source, target      string
+	list                bool
+}
+
 // runTM reúne as ferramentas de memória da versão Python (scripts/tm_*.py).
 func runTM(args []string) int {
 	if len(args) > 0 {
@@ -49,117 +56,131 @@ func runTM(args []string) int {
 		sub, args = args[0], args[1:]
 	}
 	fs := flag.NewFlagSet("tm "+sub, flag.ExitOnError)
-	src := fs.String("src", "", "Idioma de origem")
-	tgt := fs.String("tgt", "", "Idioma de destino")
-	out := fs.String("out", "", "Arquivo .tmx de saída")
-	file := fs.String("file", "", "Arquivo .tmx a importar")
-	engineName := fs.String("engine", "human", "Rótulo da origem das traduções importadas")
-	status := fs.String("status", "", "Status (export: filtro separado por vírgula; import: reviewed, locked ou machine)")
-	source := fs.String("source", "", "Termo de origem a travar")
-	target := fs.String("target", "", "Tradução fixa do termo")
-	list := fs.Bool("list", false, "Lista os termos travados")
+	var o tmOptions
+	fs.StringVar(&o.src, "src", "", "Idioma de origem")
+	fs.StringVar(&o.tgt, "tgt", "", "Idioma de destino")
+	fs.StringVar(&o.out, "out", "", "Arquivo .tmx de saída")
+	fs.StringVar(&o.file, "file", "", "Arquivo .tmx a importar")
+	fs.StringVar(&o.engine, "engine", "human", "Rótulo da origem das traduções importadas")
+	fs.StringVar(&o.status, "status", "", "Status (export: filtro separado por vírgula; import: reviewed, locked ou machine)")
+	fs.StringVar(&o.source, "source", "", "Termo de origem a travar")
+	fs.StringVar(&o.target, "target", "", "Tradução fixa do termo")
+	fs.BoolVar(&o.list, "list", false, "Lista os termos travados")
 	_ = fs.Parse(args)
 
 	switch sub {
 	case "":
-		count, err := mem.Count(ctx)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		path, _ := paths.MemoryDBPath()
-		fmt.Print(i18n.T("tm_count", path, count))
-		return 0
-
+		return runTMCount(ctx, mem)
 	case "export":
-		if *src == "" || *tgt == "" || *out == "" {
-			fmt.Fprintln(os.Stderr, i18n.T("tm_export_need"))
-			return 2
-		}
-		var statuses []memory.Status
-		for _, st := range strings.Split(*status, ",") {
-			if st = strings.TrimSpace(st); st != "" {
-				statuses = append(statuses, memory.Status(st))
-			}
-		}
-		pairs, err := mem.Pairs(ctx, *src, *tgt, statuses...)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		f, err := os.Create(*out)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		defer f.Close()
-		if err := memory.WriteTMX(f, *src, *tgt, pairs); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Print(i18n.T("tm_export_done", len(pairs), *out))
-		return 0
-
+		return runTMExport(ctx, mem, o)
 	case "import":
-		st := memory.Status(*status)
-		if st == "" {
-			st = memory.StatusReviewed
-		}
-		if *file == "" || (st != memory.StatusReviewed && st != memory.StatusLocked && st != memory.StatusMachine) {
-			fmt.Fprintln(os.Stderr, i18n.T("tm_import_need"))
-			return 2
-		}
-		f, err := os.Open(*file)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		defer f.Close()
-		units, skipped, err := memory.ReadTMX(f)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		entries := make([]memory.Entry, len(units))
-		for i, u := range units {
-			entries[i] = memory.Entry{SrcLang: u.SrcLang, TgtLang: u.TgtLang, SourceText: u.Source, TargetText: u.Target, Engine: *engineName, Status: st}
-		}
-		if err := mem.StoreBatch(ctx, entries); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Print(i18n.T("tm_import_done", len(units), st, skipped))
-		return 0
-
+		return runTMImport(ctx, mem, o)
 	case "glossary":
-		if *src == "" || *tgt == "" {
-			fmt.Fprintln(os.Stderr, i18n.T("tm_gloss_need"))
-			return 2
-		}
-		if *list {
-			pairs, err := mem.Pairs(ctx, *src, *tgt, memory.StatusLocked)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-			for _, p := range pairs {
-				fmt.Printf("%s -> %s\n", p.Source, p.Target)
-			}
-			return 0
-		}
-		if *source == "" || *target == "" {
-			fmt.Fprintln(os.Stderr, i18n.T("tm_gloss_terms"))
-			return 2
-		}
-		if err := mem.LockTerm(ctx, *src, *tgt, "glossary", *source, *target); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Print(i18n.T("tm_locked", *source, *target))
-		return 0
+		return runTMGlossary(ctx, mem, o)
 	}
 	fmt.Fprint(os.Stderr, i18n.T("tm_unknown_sub", sub))
 	return 2
+}
+
+func runTMCount(ctx context.Context, mem *memory.TranslationMemory) int {
+	count, err := mem.Count(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	path, _ := paths.MemoryDBPath()
+	fmt.Print(i18n.T("tm_count", path, count))
+	return 0
+}
+
+func runTMExport(ctx context.Context, mem *memory.TranslationMemory, o tmOptions) int {
+	if o.src == "" || o.tgt == "" || o.out == "" {
+		fmt.Fprintln(os.Stderr, i18n.T("tm_export_need"))
+		return 2
+	}
+	var statuses []memory.Status
+	for _, st := range strings.Split(o.status, ",") {
+		if st = strings.TrimSpace(st); st != "" {
+			statuses = append(statuses, memory.Status(st))
+		}
+	}
+	pairs, err := mem.Pairs(ctx, o.src, o.tgt, statuses...)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	f, err := os.Create(o.out)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer f.Close()
+	if err := memory.WriteTMX(f, o.src, o.tgt, pairs); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Print(i18n.T("tm_export_done", len(pairs), o.out))
+	return 0
+}
+
+func runTMImport(ctx context.Context, mem *memory.TranslationMemory, o tmOptions) int {
+	st := memory.Status(o.status)
+	if st == "" {
+		st = memory.StatusReviewed
+	}
+	if o.file == "" || (st != memory.StatusReviewed && st != memory.StatusLocked && st != memory.StatusMachine) {
+		fmt.Fprintln(os.Stderr, i18n.T("tm_import_need"))
+		return 2
+	}
+	f, err := os.Open(o.file)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer f.Close()
+	units, skipped, err := memory.ReadTMX(f)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	entries := make([]memory.Entry, len(units))
+	for i, u := range units {
+		entries[i] = memory.Entry{SrcLang: u.SrcLang, TgtLang: u.TgtLang, SourceText: u.Source, TargetText: u.Target, Engine: o.engine, Status: st}
+	}
+	if err := mem.StoreBatch(ctx, entries); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Print(i18n.T("tm_import_done", len(units), st, skipped))
+	return 0
+}
+
+func runTMGlossary(ctx context.Context, mem *memory.TranslationMemory, o tmOptions) int {
+	if o.src == "" || o.tgt == "" {
+		fmt.Fprintln(os.Stderr, i18n.T("tm_gloss_need"))
+		return 2
+	}
+	if o.list {
+		pairs, err := mem.Pairs(ctx, o.src, o.tgt, memory.StatusLocked)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		for _, p := range pairs {
+			fmt.Printf("%s -> %s\n", p.Source, p.Target)
+		}
+		return 0
+	}
+	if o.source == "" || o.target == "" {
+		fmt.Fprintln(os.Stderr, i18n.T("tm_gloss_terms"))
+		return 2
+	}
+	if err := mem.LockTerm(ctx, o.src, o.tgt, "glossary", o.source, o.target); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Print(i18n.T("tm_locked", o.source, o.target))
+	return 0
 }
 
 func memoryDBFlag(fs *flag.FlagSet) *string {
