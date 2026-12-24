@@ -245,3 +245,34 @@ func TestMZSoundEffectKeysMatchOnlyAsAWord(t *testing.T) {
 		}
 	}
 }
+
+// O jogo para com erro quando não acha um arquivo: o nome dele não pode ser traduzido,
+// mesmo com espaços e mesmo em um argumento de texto como "name".
+func TestMZPluginArgumentsKeepAssetNames(t *testing.T) {
+	for key, val := range map[string]string{
+		"pictureName":  "Hero Face",
+		"faceName":     "Hero Face",
+		"parallaxName": "Blue Sky",
+		"fontName":     "M+ 1m, sans",
+		"bgmName":      "Battle Theme 1",
+		"bgsName":      "Heavy Rain",
+		"seName":       "Door Open",
+		"meName":       "Victory Fanfare 1",
+		"name":         "door.ogg",
+		"theme":        "img/pictures/My Hero.png",
+		"text":         "勇者.PNG",
+	} {
+		if got := MZPluginTextKeys(map[string]any{key: val}); len(got) != 0 {
+			t.Errorf("%s = %q é um arquivo do jogo e não deve ser traduzido", key, val)
+		}
+	}
+	for key, val := range map[string]string{
+		"houseName": "Old Mill House",
+		"gameName":  "Tower of Trials",
+		"name":      "Dr. Ogg",
+	} {
+		if got := MZPluginTextKeys(map[string]any{key: val}); len(got) != 1 {
+			t.Errorf("%s = %q é texto visível e deve ser traduzido", key, val)
+		}
+	}
+}
