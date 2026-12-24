@@ -2,6 +2,7 @@ package json_test
 
 import (
 	json_std "encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -511,6 +512,58 @@ func TestMZPluginCommandNestedJSONRoundtrip(t *testing.T) {
 	want := map[string]string{"label": `Receber "tratamento"`, "switchId": "12", "resultNumber": "0"}
 	if len(got) != len(want) || got["label"] != want["label"] || got["switchId"] != "12" || got["resultNumber"] != "0" {
 		t.Errorf("struct aninhado = %v, want %v", got, want)
+	}
+}
+
+// Nomes de argumento que terminam em "se" ou "me" sem serem sons guardam falas e
+// nomes: o texto precisa chegar ao tradutor e voltar ao mesmo argumento, enquanto o
+// áudio do mesmo comando fica intacto.
+func TestMZPluginArgumentNamesEndingInSeOrMeRoundtrip(t *testing.T) {
+	const source, target = "Good morning, old friend.", `Bom dia, "velho" amigo.`
+	keys := []string{"name", "Name", "speakerName", "displayName", "nickname", "theme", "response"}
+	shapes := map[string]func(text string) string{
+		"plain": func(text string) string { return text },
+		"struct": func(text string) string {
+			b, _ := json_std.Marshal(map[string]string{"text": text, "switchId": "12"})
+			return string(b)
+		},
+	}
+	for shape, value := range shapes {
+		for _, key := range keys {
+			t.Run(shape+"/"+key, func(t *testing.T) {
+				command := func(text string) string {
+					b, _ := json_std.Marshal(map[string]any{"code": 357, "parameters": []any{"Plugin", "show", "", map[string]string{
+						key:        value(text),
+						"battleSe": value("Battle Cry 1"),
+					}}})
+					return mapWithCommands(string(b))
+				}
+				raw := command(source)
+				if got := extractSources(t, "Map001.json", raw); !slices.Equal(got, []string{source}) {
+					t.Fatalf("esperava apenas %q, obteve %q", source, got)
+				}
+
+				ext := json.NewMVExtractor()
+				segs, err := ext.Extract("Map001.json", []byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := ext.Inject("Map001.json", []byte(raw), []*model.Segment{segs[0].WithTarget(target)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got, want any
+				if err := json_std.Unmarshal(out, &got); err != nil {
+					t.Fatalf("arquivo injetado não é JSON válido: %v", err)
+				}
+				if err := json_std.Unmarshal([]byte(command(target)), &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("injeção:\n got: %s\nwant: %s", out, command(target))
+				}
+			})
+		}
 	}
 }
 
