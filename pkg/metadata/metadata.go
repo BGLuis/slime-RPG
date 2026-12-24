@@ -388,6 +388,13 @@ func translatedState(translatedNow string, entry File) string {
 	case translatedNow == "":
 		return StateTranslationMissing
 	case translatedNow != entry.TranslatedSHA256:
+		// Sem tradução gravada, a mudança é o conserto de um arquivo que falhou. Com
+		// ela, pode ser trabalho manual, que uma nova tradução apagaria. Sem o hash do
+		// original (--no-backup) não há como distinguir, e o arquivo segue pendente.
+		untouched := entry.OriginalSHA256 == nil || *entry.OriginalSHA256 == entry.TranslatedSHA256
+		if entry.Status == StatusPartial && untouched {
+			return StatePartial
+		}
 		return StateEdited
 	case entry.Status == StatusPartial:
 		return StatePartial

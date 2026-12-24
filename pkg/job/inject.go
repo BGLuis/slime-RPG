@@ -22,6 +22,11 @@ import (
 // processamento. Devolve o status final de cada arquivo para o metadado.
 func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translations map[uniqueKey]string, cached map[uniqueKey]bool) map[string]string {
 	statuses, all := j.injectFiles(ws, files, translations, cached)
+	for _, f := range files {
+		if _, ok := statuses[f.file.Rel]; !ok {
+			statuses[f.file.Rel] = metadata.StatusPartial
+		}
+	}
 
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -51,7 +56,9 @@ func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translatio
 }
 
 // injectFiles faz o trabalho de inject e devolve também os segmentos gravados,
-// na ordem dos arquivos. Um segmento que já traz tradução fica com ela.
+// na ordem dos arquivos. Um segmento que já traz tradução fica com ela. Um arquivo
+// que falhou fica sem status: é assim que WriteCorrections sabe que a correção não
+// foi gravada.
 func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, translations map[uniqueKey]string, cached map[uniqueKey]bool) (map[string]string, []*model.Segment) {
 	statuses := make(map[string]string)
 	var all []*model.Segment
