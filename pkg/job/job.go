@@ -255,21 +255,8 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	j.setPhase(event.PhaseCommitting, i18n.T("job_metadata"))
 	j.recordMetadata(ws, plan, det, backupDir, statuses)
 
-	if j.cfg.ValidateRuntime {
-		j.setPhase(event.PhaseCommitting, i18n.T("job_check"))
-		var candidates []string
-		for _, f := range files {
-			candidates = append(candidates, f.Rel)
-		}
-		_, broken, checkErr := j.postCheck(ctx, ws, plan, det, backupDir, candidates, statuses)
-		if checkErr != nil {
-			j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
-				Phase:   event.PhaseCommitting,
-				Message: i18n.T("job_check_fail", checkErr),
-			})
-		} else if broken != nil {
-			return broken
-		}
+	if err := j.validateRuntime(ctx, ws, plan, det, backupDir, files, statuses); err != nil {
+		return err
 	}
 
 	stats := eng.Stats()

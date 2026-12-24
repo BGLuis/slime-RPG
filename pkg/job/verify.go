@@ -13,6 +13,29 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/workspace"
 )
 
+// validateRuntime roda a verificação pós-tradução quando ela está ligada. Só
+// devolve erro se o jogo continua quebrado: uma falha da própria verificação é
+// apenas avisada, porque a tradução já foi gravada.
+func (j *Job) validateRuntime(ctx context.Context, ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, files []formats.File, statuses map[string]string) error {
+	if !j.cfg.ValidateRuntime {
+		return nil
+	}
+	j.setPhase(event.PhaseCommitting, i18n.T("job_check"))
+	var candidates []string
+	for _, f := range files {
+		candidates = append(candidates, f.Rel)
+	}
+	_, broken, checkErr := j.postCheck(ctx, ws, plan, det, backupDir, candidates, statuses)
+	if checkErr != nil {
+		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
+			Phase:   event.PhaseCommitting,
+			Message: i18n.T("job_check_fail", checkErr),
+		})
+		return nil
+	}
+	return broken
+}
+
 // postCheck executa a verificação pós-tradução, que reverte os trechos que
 // quebram o jogo. Devolve os arquivos em que reverteu algo, o erro que ela não
 // conseguiu corrigir e a falha da própria verificação.
