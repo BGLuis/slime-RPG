@@ -246,6 +246,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		return ErrReviewRejected
 	}
 
+	plan.Close() // o Windows não substitui um contêiner aberto
 	j.setPhase(event.PhaseCommitting, i18n.T("job_writing"))
 	if _, err := ws.Commit(); err != nil {
 		return fmt.Errorf("failed to commit translated files: %w", err)

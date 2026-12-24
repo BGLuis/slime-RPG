@@ -28,15 +28,13 @@ type Plan struct {
 	hakubox *hakubox.Plan
 }
 
-// Close libera os contêineres abertos pelo plano.
+// Close libera os contêineres abertos pelo plano. HasContainers continua valendo.
 func (p *Plan) Close() {
 	if p.packed != nil {
 		p.packed.Close()
-		p.packed = nil
 	}
 	if p.godot != nil {
 		p.godot.Close()
-		p.godot = nil
 	}
 }
 

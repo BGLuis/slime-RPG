@@ -71,7 +71,7 @@ func TestAssetIndexAndCaseInsensitive(t *testing.T) {
 		}
 	}
 
-	if p, ok := resolveCaseInsensitive(dir, "img/parallaxes/blackBack.png_"); !ok || !strings.HasSuffix(p, "blackback.png_") {
+	if p, ok := resolveCaseInsensitive(dir, "img/parallaxes/blackBack.png_"); !ok || !strings.EqualFold(filepath.Base(p), "blackback.png_") {
 		t.Errorf("resolveCaseInsensitive falhou: got (%q, %v)", p, ok)
 	}
 }

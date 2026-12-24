@@ -17,11 +17,17 @@ func captureStdout(t *testing.T, fn func()) string {
 	old := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
+	// Lido em paralelo: a ajuda não cabe no buffer do pipe do Windows (4 KB), e a
+	// escrita travaria à espera de quem lê.
+	read := make(chan []byte)
+	go func() {
+		out, _ := io.ReadAll(r)
+		read <- out
+	}()
 	fn()
 	w.Close()
 	os.Stdout = old
-	out, _ := io.ReadAll(r)
-	return string(out)
+	return string(<-read)
 }
 
 func TestUsageSwitchesLanguage(t *testing.T) {
