@@ -24,6 +24,10 @@ var (
 	mzTextKeys     = toSet("text", "message", "description", "title", "name", "label", "tooltip", "help", "content", "body")
 	mzTextSuffixes = []string{"text", "message", "description", "title", "label", "tooltip", "help", "content", "body"}
 	mzCJKRE        = regexp.MustCompile(`[\x{3040}-\x{9fff}]`)
+
+	// "se" e "me" (efeitos sonoros) só valem como nome inteiro ou última palavra
+	// (battleSe, battle_se, 決定SE): como simples sufixo, casariam com "name" e "theme".
+	mzSoundEffectRE = regexp.MustCompile(`(?:^|[^\p{Lu}\p{Ll}])(?i:se|me)$|\p{Ll}[SM][Ee]$|\p{Lu}[SM]e$`)
 )
 
 func mzIsTextKey(key string) bool {
@@ -71,11 +75,15 @@ func IsTechnicalMZKey(key string) bool {
 	if mzTechnicalKeys[key] {
 		return true
 	}
-	k := strings.ToLower(strings.TrimSpace(key))
+	name := strings.TrimSpace(key)
+	if mzSoundEffectRE.MatchString(name) {
+		return true
+	}
+	k := strings.ToLower(name)
 	if k == "id" || k == "ids" || strings.HasSuffix(k, "id") || strings.HasSuffix(k, "ids") {
 		return true
 	}
-	for _, sfx := range []string{"filename", "imagename", "skin", "bgm", "bgs", "se", "me", "script", "formula", "switch", "variable"} {
+	for _, sfx := range []string{"filename", "imagename", "skin", "bgm", "bgs", "script", "formula", "switch", "variable"} {
 		if strings.HasSuffix(k, sfx) {
 			return true
 		}
