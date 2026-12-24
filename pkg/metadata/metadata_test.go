@@ -85,7 +85,7 @@ func TestVerifyDetectsEditGameUpdateAndNewFile(t *testing.T) {
 	}
 
 	write(t, translated, "a.txt", "olá revisado")
-	if s := states(t, translated); s["a.txt"] != StateEdited {
+	if s := states(t, translated); s["a.txt"] != StateEdited || NeedsTranslation(s["a.txt"]) {
 		t.Errorf("edição manual: %v", s)
 	}
 
@@ -188,6 +188,31 @@ func TestJobStatusOverridesHashComparison(t *testing.T) {
 	}
 	if NeedsTranslation(s["b.txt"]) {
 		t.Error("arquivo inalterado não deve ser retraduzido")
+	}
+
+	write(t, translated, "a.txt", "terminado à mão")
+	if s := states(t, translated); s["a.txt"] != StateEdited {
+		t.Errorf("um parcial já traduzido e depois editado não pode ser refeito: %v", s)
+	}
+}
+
+// Um arquivo que falhou continua igual ao original: mudar é ser consertado, e ele
+// ainda precisa ser traduzido.
+func TestRepairedFileStaysPending(t *testing.T) {
+	original, translated := legacyGame(t)
+	for _, originalDir := range []string{original, ""} {
+		write(t, translated, "b.txt", "same")
+		m := Build(translated, originalDir, BuildOptions{
+			Origin: OriginJob, Extensions: []string{"txt"},
+			FileStatus: map[string]string{"b.txt": StatusPartial},
+		})
+		if _, err := Save(translated, m); err != nil {
+			t.Fatal(err)
+		}
+		write(t, translated, "b.txt", "consertado")
+		if s := states(t, translated); s["b.txt"] != StatePartial {
+			t.Errorf("original=%q: estados = %v", originalDir, s)
+		}
 	}
 }
 
