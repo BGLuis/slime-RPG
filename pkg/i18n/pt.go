@@ -231,6 +231,7 @@ EXEMPLOS:
 	"ui_est_cache":             "%d de %d já na memória (%d%%)",
 	"ui_stat_files":            "Arquivos",
 	"ui_stat_backup":           "Backup",
+	"ui_stat_time":             "Tempo aproximado",
 	"ui_files_of":              "%d de %d",
 	"ui_btn_pause":             "Pausar",
 	"ui_btn_resume":            "Retomar",

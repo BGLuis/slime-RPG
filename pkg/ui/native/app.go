@@ -194,10 +194,17 @@ func (a *app) config() job.Config {
 	return cfg
 }
 
+func (a *app) providerParams(cfg job.Config) session.ProviderParams {
+	return session.ProviderParams{
+		ID: cfg.ProviderName, APIKey: strings.TrimSpace(a.apiKey), Model: strings.TrimSpace(a.ollamaModel),
+		Host: strings.TrimSpace(a.ollamaHost), Proxies: cfg.EnableProxies,
+	}
+}
+
 // syncEstimate agenda uma nova estimativa quando algo que a influencia mudou.
 func (a *app) syncEstimate() {
 	cfg := a.config()
-	key := fmt.Sprint(cfg.GamePath, "|", a.provider, "|", cfg.SourceLang, "|", cfg.TargetLang, "|", cfg.Incremental, "|", cfg.ExtractorOptions)
+	key := fmt.Sprint(cfg.GamePath, "|", a.provider, "|", strings.TrimSpace(a.apiKey) != "", "|", cfg.SourceLang, "|", cfg.TargetLang, "|", cfg.Incremental, "|", cfg.ExtractorOptions)
 	if key == a.estimateKey {
 		return
 	}
@@ -206,6 +213,11 @@ func (a *app) syncEstimate() {
 	seq := a.estimateSeq
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancelEstimate = cancel
+	// Sem o provedor (DeepL sem chave, só memória) a estimativa sai sem o tempo.
+	var prov provider.Provider
+	if !cfg.MemoryOnly {
+		prov, _ = a.newProvider(a.providerParams(cfg))
+	}
 	go func() {
 		defer cancel()
 		select {
@@ -213,7 +225,7 @@ func (a *app) syncEstimate() {
 		case <-ctx.Done():
 			return
 		}
-		est, err := a.runEstimate(ctx, cfg)
+		est, err := a.runEstimate(ctx, cfg, prov)
 		a.post(func() {
 			if seq != a.estimateSeq {
 				return
@@ -235,14 +247,14 @@ func (a *app) stopEstimate() {
 	}
 }
 
-func (a *app) runEstimate(ctx context.Context, cfg job.Config) (*event.EstimateEvent, error) {
+func (a *app) runEstimate(ctx context.Context, cfg job.Config, prov provider.Provider) (*event.EstimateEvent, error) {
 	mem, err := a.openMemory()
 	if err != nil {
 		return nil, err
 	}
 	defer mem.Close()
-	// Sem provedor: a estimativa só precisa de arquivos e memória, e não deve tocar a rede.
-	return job.NewJob(cfg, nil, mem, nil).Estimate(ctx)
+	// O provedor só informa sua capacidade: a estimativa não deve tocar a rede.
+	return job.NewJob(cfg, nil, mem, prov).Estimate(ctx)
 }
 
 func (a *app) start() {
@@ -268,10 +280,7 @@ func (a *app) startJob() error {
 	var prov provider.Provider
 	if !cfg.MemoryOnly {
 		var err error
-		if prov, err = a.newProvider(session.ProviderParams{
-			ID: cfg.ProviderName, APIKey: strings.TrimSpace(a.apiKey), Model: strings.TrimSpace(a.ollamaModel),
-			Host: strings.TrimSpace(a.ollamaHost), Proxies: a.proxies,
-		}); err != nil {
+		if prov, err = a.newProvider(a.providerParams(cfg)); err != nil {
 			return err
 		}
 	}

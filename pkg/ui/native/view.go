@@ -230,6 +230,9 @@ func (a *app) estimatePanel(c *ui.Context) {
 		ui.Progress(c, cached).Label(i18n.T("tui_est_title"))
 		muted(c, i18n.T("ui_est_cache", e.SegmentsCached, e.SegmentsTotal, int(cached*100)))
 		pair(c, i18n.T("ui_stat_files"), i18n.T("ui_files_of", e.FilesToProcess, e.FilesTotal))
+		if e.EstimatedDuration > 0 {
+			pair(c, i18n.T("ui_stat_time"), "~ "+e.EstimatedDuration.Round(time.Second).String())
+		}
 		pair(c, i18n.T("ui_stat_backup"), e.BackupPath)
 	}
 	ui.Spacer(c)

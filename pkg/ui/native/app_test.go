@@ -80,6 +80,8 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
 	i18n.Set(i18n.PT)
 	h := &harness{t: t, posts: make(chan func(), 1024), prov: &fakeProvider{entered: make(chan struct{})}}
 	dir := t.TempDir()
@@ -118,6 +120,17 @@ func (h *harness) click(text string) {
 	}
 }
 
+// typeInto digita no campo desenhado logo abaixo do rótulo.
+func (h *harness) typeInto(label, text string) {
+	h.t.Helper()
+	r, ok := h.Find(label)
+	if !ok {
+		h.t.Fatalf("campo %q não está na tela: %q", label, h.Texts())
+	}
+	h.ClickAt(r.X+20, r.Y+r.H+20)
+	h.Type(text)
+}
+
 func (h *harness) configure(root string) {
 	h.t.Helper()
 	h.app.openGame(root)
@@ -154,6 +167,9 @@ func TestTranslatesChosenGameToChosenLanguage(t *testing.T) {
 	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
 	if h.app.estimate.SegmentsTotal == 0 {
 		t.Fatal("a estimativa deveria contar os textos do jogo escolhido")
+	}
+	if !h.HasText(i18n.T("ui_stat_time")) || !h.HasText("~ 2s") {
+		t.Errorf("a estimativa deveria mostrar o tempo aproximado: %q", h.Texts())
 	}
 	h.snapshot("2-configurar")
 
@@ -225,6 +241,45 @@ func TestProviderErrorIsShown(t *testing.T) {
 	h.click(i18n.T("ui_btn_translate"))
 	if h.app.screen != screenConfigure || !h.HasText("sem chave") {
 		t.Errorf("erro do provedor deveria aparecer em Configurar: %q", h.Texts())
+	}
+}
+
+// Sem a chave o provedor não pode ser criado: some o tempo, não a estimativa.
+func TestDeepLWithoutKeyEstimatesWithoutTime(t *testing.T) {
+	t.Setenv("DEEPL_API_KEY", "")
+	h := newHarness(t)
+	h.app.newProvider = session.NewProvider
+	root, _ := writeGame(t)
+	h.configure(root)
+
+	reestimated := func(why string) {
+		t.Helper()
+		h.waitFor(why, func() bool { return !h.app.estimating })
+		if h.app.estimate == nil || h.app.estimate.SegmentsTotal == 0 || h.app.estimateErr != "" || h.app.errMsg != "" {
+			t.Fatalf("%s: estimativa = %+v, erros %q e %q", why, h.app.estimate, h.app.estimateErr, h.app.errMsg)
+		}
+	}
+	reestimated("Google")
+	if !h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("o Google deveria ter tempo aproximado: %q", h.Texts())
+	}
+
+	h.click("DeepL")
+	reestimated("DeepL sem chave")
+	if h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("sem a chave não há tempo a mostrar: %q", h.Texts())
+	}
+
+	h.typeInto(i18n.T("ui_label_deepl_key"), "chave")
+	reestimated("DeepL com chave")
+	if !h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("preencher a chave deveria trazer o tempo: %q", h.Texts())
+	}
+
+	h.click(i18n.T("tui_provider_memory"))
+	reestimated("só memória")
+	if h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("só com a memória não há tempo a mostrar: %q", h.Texts())
 	}
 }
 
