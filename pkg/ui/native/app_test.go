@@ -93,6 +93,8 @@ func newHarness(t *testing.T) *harness {
 		openMemory: func() (*memory.TranslationMemory, error) {
 			return memory.New(filepath.Join(dir, "memory.db"))
 		},
+		saveLanguage: func(i18n.Lang) error { return nil },
+		setTitle:     func(string) {},
 	})
 	h.Tester = ui.NewTester(h.app.view, 1080, 720)
 	t.Cleanup(h.app.shutdown)
@@ -267,8 +269,8 @@ func TestDeepLWithoutKeyEstimatesWithoutTime(t *testing.T) {
 	reestimated := func(why string) {
 		t.Helper()
 		h.waitFor(why, func() bool { return !h.app.estimating })
-		if h.app.estimate == nil || h.app.estimate.SegmentsTotal == 0 || h.app.estimateErr != "" || h.app.errMsg != "" {
-			t.Fatalf("%s: estimativa = %+v, erros %q e %q", why, h.app.estimate, h.app.estimateErr, h.app.errMsg)
+		if h.app.estimate == nil || h.app.estimate.SegmentsTotal == 0 || h.app.estimateErr != nil || h.app.errMsg() != "" {
+			t.Fatalf("%s: estimativa = %+v, erros %v e %q", why, h.app.estimate, h.app.estimateErr, h.app.errMsg())
 		}
 	}
 	reestimated("Google")
@@ -300,7 +302,7 @@ func TestFolderWithoutGameCannotProceed(t *testing.T) {
 	dir := t.TempDir()
 	h.app.openGame(dir)
 	h.waitFor("detecção", func() bool { return !h.app.detecting })
-	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg == "" {
+	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg() == "" {
 		t.Errorf("pasta sem jogo não deveria avançar: %q", h.Texts())
 	}
 }

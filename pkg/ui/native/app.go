@@ -3,7 +3,6 @@ package native
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -46,6 +45,9 @@ type deps struct {
 	openPath    func(path string) error
 	newProvider session.ProviderFactory
 	openMemory  session.MemoryOpener
+	// saveLanguage grava o idioma da interface para as próximas execuções.
+	saveLanguage func(l i18n.Lang) error
+	setTitle     func(title string)
 	// estimateDelay evita reestimar a cada tecla digitada nas opções.
 	estimateDelay time.Duration
 }
@@ -55,7 +57,10 @@ type deps struct {
 type app struct {
 	deps
 	screen screen
-	errMsg string
+	err    error
+	// langErr é a última falha ao gravar o idioma, que sai de err quando uma gravação
+	// posterior dá certo.
+	langErr error
 
 	pathInput string
 	gamePath  string
@@ -73,7 +78,7 @@ type app struct {
 	fields               map[string]string
 	estimate             *event.EstimateEvent
 	estimating           bool
-	estimateErr          string
+	estimateErr          error
 	estimateKey          string
 	estimateSeq          int
 	cancelEstimate       context.CancelFunc
@@ -114,7 +119,7 @@ func (a *app) openGame(path string) {
 	}
 	a.detectSeq++
 	seq := a.detectSeq
-	a.pathInput, a.detecting, a.errMsg = path, true, ""
+	a.pathInput, a.detecting, a.err = path, true, nil
 	go func() {
 		det, err := detector.Detect(path)
 		a.post(func() {
@@ -134,26 +139,42 @@ func (a *app) setGame(path string, det *detector.DetectionResult, err error) {
 	}
 	a.setExtractor("")
 	if err != nil {
-		a.errMsg = i18n.T("gui_open_fail", path, err.Error())
+		a.err = i18n.NewError("gui_open_fail", path, err)
 	}
 }
 
 // setExtractor troca o extrator do jogo aberto. As opções preenchidas eram do anterior.
 func (a *app) setExtractor(id string) {
-	a.extractor, a.game, a.errMsg = id, a.detected, ""
+	a.extractor, a.game, a.err = id, a.detected, nil
 	a.fields = map[string]string{}
 	if a.detected == nil {
 		return
 	}
 	if id != "" {
-		var err error
-		if a.game, err = formats.ForceExtractor(a.detected, id); err != nil {
-			a.errMsg = err.Error()
-			return
-		}
+		a.game, a.err = formats.ForceExtractor(a.detected, id)
 	}
-	if !a.hasGame() {
-		a.errMsg = i18n.T("tui_no_game_found", a.gamePath)
+}
+
+// errMsg é o aviso da tela, montado a cada quadro para seguir o idioma.
+func (a *app) errMsg() string {
+	switch {
+	case a.err != nil:
+		return strings.TrimSpace(session.RunErrorText(a.err))
+	case a.detecting || a.detected == nil || a.hasGame():
+		return ""
+	}
+	return i18n.T("tui_no_game_found", a.gamePath)
+}
+
+// setLanguage troca o idioma já nesta sessão, mesmo que a preferência não possa ser gravada.
+func (a *app) setLanguage(l i18n.Lang) {
+	i18n.Set(l)
+	a.setTitle(i18n.T("ui_title"))
+	if err := a.saveLanguage(l); err != nil {
+		a.langErr = i18n.NewError("lang_save_fail", err)
+		a.err = a.langErr
+	} else if a.err == a.langErr {
+		a.err = nil
 	}
 }
 
@@ -162,7 +183,7 @@ func (a *app) browse() {
 		path, err := a.pickFolder()
 		a.post(func() {
 			if err != nil {
-				a.errMsg = err.Error()
+				a.err = err
 				return
 			}
 			a.openGame(path)
@@ -173,7 +194,7 @@ func (a *app) browse() {
 func (a *app) openInFileManager(path string) {
 	go func() {
 		if err := a.openPath(path); err != nil {
-			a.post(func() { a.errMsg = i18n.T("gui_open_fail", path, err.Error()) })
+			a.post(func() { a.err = i18n.NewError("gui_open_fail", path, err) })
 		}
 	}()
 }
@@ -230,7 +251,7 @@ func (a *app) syncEstimate() {
 		return
 	}
 	a.stopEstimate()
-	a.estimateKey, a.estimating, a.estimateErr = key, true, ""
+	a.estimateKey, a.estimating, a.estimateErr = key, true, nil
 	seq := a.estimateSeq
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancelEstimate = cancel
@@ -251,10 +272,7 @@ func (a *app) syncEstimate() {
 			if seq != a.estimateSeq {
 				return
 			}
-			a.estimating, a.estimate = false, est
-			if err != nil {
-				a.estimate, a.estimateErr = nil, err.Error()
-			}
+			a.estimating, a.estimate, a.estimateErr = false, est, err
 		})
 	}()
 }
@@ -287,14 +305,12 @@ func (a *app) start() {
 	if a.noFiles() {
 		return
 	}
-	if err := a.startJob(); err != nil {
-		a.errMsg = err.Error()
-	}
+	a.err = a.startJob()
 }
 
 func (a *app) startJob() error {
 	if !a.hasGame() {
-		return errors.New(i18n.T("tui_no_game_detected", a.gamePath))
+		return i18n.NewError("tui_no_game_detected", a.gamePath)
 	}
 	if a.job != nil && !a.finished {
 		return job.ErrJobAlreadyRunning
@@ -327,7 +343,7 @@ func (a *app) startJob() error {
 
 	a.job, a.cancelRun, a.runDone = j, cancel, done
 	a.snapshot = j.Snapshot()
-	a.runErr, a.errMsg, a.phaseMsg, a.throttleMsg = nil, "", "", ""
+	a.runErr, a.phaseMsg, a.throttleMsg = nil, "", ""
 	a.finished, a.paused, a.canceling, a.askCancel = false, false, false, false
 	a.screen = screenRun
 
@@ -414,15 +430,15 @@ func (a *app) back() {
 	switch {
 	case a.screen == screenConfigure:
 		a.stopEstimate()
-		a.screen, a.errMsg = screenGame, ""
+		a.screen, a.err = screenGame, nil
 	case a.screen == screenRun && a.finished:
-		a.screen, a.errMsg = screenConfigure, ""
+		a.screen, a.err = screenConfigure, nil
 	}
 }
 
 func (a *app) newGame() {
 	a.stopEstimate()
-	a.screen, a.errMsg = screenGame, ""
+	a.screen, a.err = screenGame, nil
 }
 
 // shutdown cancela o que estiver rodando e espera o job terminar, para não

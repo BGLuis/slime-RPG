@@ -32,8 +32,9 @@ func newTheme() *ui.Theme {
 func (a *app) view(c *ui.Context) {
 	c.SetTheme(slimeTheme)
 	t := c.Theme()
+	// Da janela, e não de root: um seletor aberto recebe o Esc antes e só se fecha.
+	c.OnShortcut(0, ui.KeyEscape, a.back)
 	root := ui.Column(c).Fill().Background(t.Background)
-	root.OnShortcut(0, ui.KeyEscape, a.back)
 	root.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
 		if a.screen == screenConfigure {
 			a.start()
@@ -62,6 +63,15 @@ func (a *app) header(c *ui.Context) {
 				step.TextColor(t.Text).Bold()
 			}
 		}
+		ui.Spacer(c)
+		names := make([]string, len(i18n.Supported))
+		for i, l := range i18n.Supported {
+			names[i] = i18n.Names[l]
+		}
+		chosen := i18n.Names[i18n.Current()]
+		if ui.Select(c, &chosen, names).Label(i18n.T("ui_label_language")).Width(140).Changed() {
+			a.setLanguage(i18n.Supported[slices.Index(names, chosen)])
+		}
 	})
 }
 
@@ -75,8 +85,8 @@ func muted(c *ui.Context, s string) ui.Element {
 }
 
 func (a *app) errorLine(c *ui.Context) {
-	if a.errMsg != "" {
-		ui.Text(c, a.errMsg).TextColor(c.Theme().Danger).Selectable()
+	if msg := a.errMsg(); msg != "" {
+		ui.Text(c, msg).TextColor(c.Theme().Danger).Selectable()
 	}
 }
 
@@ -118,7 +128,7 @@ func (a *app) gameScreen(c *ui.Context) {
 				muted(c, a.gameInfo())
 				ui.Row(c).Children(func() {
 					ui.PrimaryButton(c, i18n.T("ui_use_game")).OnClick(func() {
-						a.screen, a.errMsg = screenConfigure, ""
+						a.screen, a.err = screenConfigure, nil
 					})
 				})
 			})
@@ -250,9 +260,9 @@ func (a *app) estimatePanel(c *ui.Context) {
 			ui.Spinner(c)
 			muted(c, i18n.T("tui_est_calc"))
 		})
-	case a.estimateErr != "":
+	case a.estimateErr != nil:
 		ui.Text(c, i18n.T("tui_est_fail")).TextColor(t.Danger)
-		ui.Text(c, a.estimateErr).Selectable()
+		ui.Text(c, session.RunErrorText(a.estimateErr)).Selectable()
 	case e != nil:
 		cached := fraction(e.SegmentsCached, e.SegmentsTotal)
 		ui.Text(c, fmt.Sprint(max(e.SegmentsTotal-e.SegmentsCached, 0))).FontSize(36).Bold().TextColor(t.Accent)

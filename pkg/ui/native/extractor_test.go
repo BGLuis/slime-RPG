@@ -32,7 +32,7 @@ func TestChosenExtractorOpensUnrecognizedFolder(t *testing.T) {
 	h := newHarness(t)
 	root, textPath := writeUnknownGame(t)
 	h.open(root)
-	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg == "" {
+	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg() == "" {
 		t.Fatalf("a detecção não deveria reconhecer a pasta: %q", h.Texts())
 	}
 	h.snapshot("5-nao-reconhecido")
@@ -40,8 +40,8 @@ func TestChosenExtractorOpensUnrecognizedFolder(t *testing.T) {
 	h.click(i18n.T("extractor_auto"))
 	h.snapshot("6-extratores")
 	h.click(i18n.T("extractor_json"))
-	if h.app.errMsg != "" {
-		t.Errorf("o aviso de pasta sem jogo ficou na tela: %q", h.app.errMsg)
+	if h.app.errMsg() != "" {
+		t.Errorf("o aviso de pasta sem jogo ficou na tela: %q", h.app.errMsg())
 	}
 	h.snapshot("7-extrator-escolhido")
 	h.click(i18n.T("ui_use_game"))
@@ -73,7 +73,7 @@ func TestAutomaticExtractorBlocksUnrecognizedFolderAgain(t *testing.T) {
 	h.open(root)
 	h.choose(i18n.T("extractor_auto"), i18n.T("extractor_json"))
 	h.choose(i18n.T("extractor_json"), i18n.T("extractor_auto"))
-	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg == "" {
+	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg() == "" {
 		t.Errorf("sem extrator a pasta não deveria avançar: %q", h.Texts())
 	}
 }

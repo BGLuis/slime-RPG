@@ -104,3 +104,25 @@ func TrIn(l Lang, key string, args ...any) string {
 
 // T traduz key para o idioma global.
 func T(key string, args ...any) string { return TrIn(Current(), key, args...) }
+
+type localizedError struct {
+	key  string
+	args []any
+}
+
+// NewError cria um erro para mostrar ao usuário. O texto é traduzido a cada leitura,
+// e não na criação, pois o idioma pode mudar com o erro na tela.
+func NewError(key string, args ...any) error { return &localizedError{key, args} }
+
+func (e *localizedError) Error() string { return T(e.key, e.args...) }
+
+// Unwrap devolve os erros que fazem parte da mensagem.
+func (e *localizedError) Unwrap() []error {
+	var causes []error
+	for _, arg := range e.args {
+		if err, ok := arg.(error); ok {
+			causes = append(causes, err)
+		}
+	}
+	return causes
+}
