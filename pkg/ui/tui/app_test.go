@@ -1,12 +1,16 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
@@ -283,6 +287,204 @@ func TestResultShowsWholeProviderFailure(t *testing.T) {
 	}
 }
 
+// Pode faltar na tradução o texto das classes não lidas. A tela as cita sem tratar o arquivo como
+// parcial ou com erro, e sem empurrar o código de saída para fora de um terminal comum.
+func TestResultNamesTheClassesThatCouldNotBeRead(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	const path = "Game_Data/StreamingAssets/Languages/es_translation.tjson"
+	classes := []string{"ANToolkit.Localization.Translation", "ANToolkit.Localization.UILocalization",
+		"Asuna.NewMissions.NewMissionTask", "TMPro.TMP_Text", "TMPro.TextMeshPro", "TMPro.TextMeshProUGUI", "UnityEngine.UI.Text"}
+	show := func(height int, statusMsg string, runErr error, f job.FileProgress, others ...job.FileProgress) (screen, text string) {
+		m := NewModel(t.TempDir())
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+		m.view, m.runErr, m.statusMsg = ViewResult, runErr, statusMsg
+		m.snapshot.SegmentsNew, m.snapshot.SegmentsCached = 12345, 12345 // as contagens ocupam duas linhas
+		f.Path, f.Unread = path, classes
+		f.Message = f.MessageNaming(3)
+		m.snapshot.Files = append([]job.FileProgress{{Path: "lido.json", Status: event.StatusSuccess}, f}, others...)
+		screen = ansi.Strip(m.View())
+		return screen, strings.Join(strings.Fields(screen), " ")
+	}
+	var tags map[event.StatusType]string
+	check := func(statusMsg string, runErr error, f job.FileProgress, out, text string) {
+		t.Helper()
+		where := fmt.Sprintf("%s, %v, rodapé %q", i18n.Current(), runErr, statusMsg)
+		for _, want := range []string{strings.TrimSpace(i18n.T("tui_result_exit", 0)), tags[f.Status] + " " + path + ":", classes[0], session.RunErrorText(runErr), statusMsg} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: falta %q na tela:\n%s", where, want, out)
+			}
+		}
+		if !regexp.MustCompile(`(e mais|and) [4-6]`).MatchString(text) {
+			t.Errorf("%s: falta a contagem das outras classes:\n%s", where, out)
+		}
+		if !strings.Contains(text, f.Outcome) && !strings.Contains(text, "…") {
+			t.Errorf("%s: o fim da mensagem sumiu sem reticências:\n%s", where, out)
+		}
+		if n := len(strings.Split(out, "\n")); n > 24 {
+			t.Errorf("%s: a tela tem %d linhas num terminal de 24", where, n)
+		}
+	}
+	for _, l := range i18n.Supported {
+		i18n.Set(l)
+		tags = map[event.StatusType]string{
+			event.StatusSuccess: strings.TrimSpace(i18n.T("tui_tag_notice")), event.StatusPartial: strings.TrimSpace(i18n.T("tui_tag_partial")),
+		}
+		success := job.FileProgress{Status: event.StatusSuccess, Outcome: i18n.T("job_file_done")}
+		partial := job.FileProgress{Status: event.StatusPartial, Outcome: i18n.T("job_file_partial", 1234, 12345)}
+
+		out, text := show(40, "", nil, success)
+		whole := success
+		whole.Unread = classes
+		for _, want := range []string{strings.TrimSpace(i18n.T("tui_tag_notice")) + " " + path + ": " + whole.MessageNaming(3), "● 2 ", "● 0 "} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: falta %q na tela:\n%s", l, want, out)
+			}
+		}
+		if strings.Contains(out, "lido.json") {
+			t.Errorf("%s: um arquivo sem aviso não entra na lista:\n%s", l, out)
+		}
+
+		for _, tc := range []struct {
+			file   job.FileProgress
+			runErr error
+		}{
+			{success, nil},
+			{partial, provider.ErrCircuitBreakerOpen}, {partial, job.ErrRateLimited}, {partial, job.ErrProxiesLimited},
+		} {
+			for _, statusMsg := range []string{"", "aviso do rodapé"} {
+				failed := job.FileProgress{Path: "quebrado.json", Status: event.StatusError, Message: i18n.T("job_file_extract_fail", "EOF")}
+				out, text := show(24, statusMsg, tc.runErr, tc.file, failed)
+				if !strings.Contains(text, failed.Path) && !strings.Contains(text, i18n.T("tui_trans_more", 1)) {
+					t.Errorf("%s, %v, rodapé %q: o arquivo com erro sumiu:\n%s", l, tc.runErr, statusMsg, out)
+				}
+				check(statusMsg, tc.runErr, tc.file, out, text)
+				out, text = show(24, statusMsg, tc.runErr, tc.file)
+				check(statusMsg, tc.runErr, tc.file, out, text)
+			}
+		}
+	}
+}
+
+// noticeScreen mostra o resultado com o aviso de três classes entre before e after arquivos com erro.
+func noticeScreen(t *testing.T, height, before, after int) string {
+	t.Helper()
+	m := NewModel(t.TempDir())
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+	m.view, m.statusMsg = ViewResult, strings.Repeat("rodapé ", 20)
+	notice := job.FileProgress{Path: "es_translation.tjson", Status: event.StatusSuccess, Outcome: strings.Repeat("resultado ", 12) + "fim",
+		Unread: []string{"T." + strings.Repeat("First", 8), "T." + strings.Repeat("Second", 8), "T." + strings.Repeat("Third", 8)}}
+	notice.Message = notice.MessageNaming(3)
+	failed := job.FileProgress{Path: "quebrado.json", Status: event.StatusError, Message: strings.Repeat("falhou ", 20)}
+	m.snapshot.Files = slices.Concat([]job.FileProgress{{Path: "lido.json", Status: event.StatusSuccess}},
+		slices.Repeat([]job.FileProgress{failed}, before), []job.FileProgress{notice}, slices.Repeat([]job.FileProgress{failed}, after))
+	files := slices.Clone(m.snapshot.Files)
+	out := ansi.Strip(m.View())
+	if !slices.EqualFunc(m.snapshot.Files, files, func(a, b job.FileProgress) bool { return a.Path == b.Path }) {
+		t.Error("desenhar a tela mudou os arquivos do job")
+	}
+	for l := range strings.SplitSeq(out, "\n") {
+		if strings.HasSuffix(l, "…") {
+			t.Errorf("altura %d: o texto cortado encosta na borda do terminal: %q", height, l)
+		}
+	}
+	return out
+}
+
+func TestResultWithNoticeKeepsTheExitCodeOnTheScreen(t *testing.T) {
+	for before := range 6 {
+		for after := range 6 {
+			out := noticeScreen(t, 24, before, after)
+			if !strings.Contains(out, strings.TrimSpace(i18n.T("tui_result_exit", 0))) {
+				t.Errorf("%d erros antes e %d depois: o código de saída sumiu:\n%s", before, after, out)
+			}
+			tagged := strings.TrimSpace(i18n.T("tui_tag_error")) + " quebrado.json: falhou"
+			if before > 0 && !strings.Contains(strings.Join(strings.Fields(out), " "), tagged) {
+				t.Errorf("%d erros antes e %d depois: falta um arquivo com a etiqueta de erro:\n%s", before, after, out)
+			}
+		}
+	}
+}
+
+// Cada linha a mais do terminal mostra mais do aviso, até a mensagem caber inteira.
+func TestNoticeUsesTheRowsOfTheTerminal(t *testing.T) {
+	for before := range 2 {
+		// state conta as classes citadas e diz se a mensagem está inteira e se há linha em branco depois dela.
+		state := func(height int) (named int, whole, blank bool, out string) {
+			out = noticeScreen(t, height, before, 0)
+			for _, class := range []string{"T.First", "T.Second", "T.Third"} {
+				if strings.Contains(out, class) {
+					named++
+				}
+			}
+			lines := strings.Split(out, "\n")
+			box := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "╭") })
+			return named, named == 3 && strings.Contains(out, "fim"), box > 0 && strings.TrimSpace(lines[box-1]) == "", out
+		}
+		height := 40
+		for ; height > 0; height-- {
+			if _, whole, _, _ := state(height); !whole {
+				break
+			}
+		}
+		if _, _, blank, out := state(height + 1); !blank || len(strings.Split(out, "\n")) != height+1 {
+			t.Errorf("%d erros antes: a mensagem inteira e a linha em branco deveriam aparecer assim que cabem em %d linhas:\n%s", before, height+1, out)
+		}
+		if named, _, _, out := state(height); named != 2 {
+			t.Errorf("%d erros antes: com uma linha a menos, %d classes citadas, esperava 2:\n%s", before, named, out)
+		}
+		for ; height >= 24; height-- {
+			if named, _, _, out := state(height); named == 0 {
+				t.Errorf("%d erros antes: nenhuma classe citada em %d linhas:\n%s", before, height, out)
+			}
+		}
+	}
+}
+
+func TestNoticeIsIndentedUnderItsFile(t *testing.T) {
+	column := func(text string) int {
+		for l := range strings.SplitSeq(noticeScreen(t, 40, 0, 0), "\n") {
+			if before, _, ok := strings.Cut(l, text); ok {
+				return ansi.StringWidth(before)
+			}
+		}
+		return -1
+	}
+	if tag, message := column("▲ "+strings.TrimSpace(i18n.T("tui_tag_notice"))), column("Textos não lidos"); tag < 0 || message <= tag {
+		t.Errorf("a mensagem começa na coluna %d e a etiqueta do arquivo na %d", message, tag)
+	}
+}
+
+// Num terminal ainda menor o código de saída pode sair, mas o aviso não.
+func TestShortResultStillNamesAClassThatCouldNotBeRead(t *testing.T) {
+	if out := noticeScreen(t, 18, 0, 0); !strings.Contains(out, "es_translation.tjson") || !strings.Contains(out, "T.First") {
+		t.Errorf("o aviso sumiu da tela:\n%s", out)
+	}
+	if out := noticeScreen(t, 3, 0, 0); !strings.Contains(out, "Slime") {
+		t.Errorf("sem altura para o corpo, a tela inteira deveria ser desenhada:\n%s", out)
+	}
+}
+
+// A lista só encolhe para caber por causa de um aviso.
+func TestResultWithoutNoticeKeepsItsRows(t *testing.T) {
+	m := NewModel(t.TempDir())
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.view = ViewResult
+	for i := range maxFileRows + 2 {
+		status := []event.StatusType{event.StatusError, event.StatusPartial}[i%2]
+		m.snapshot.Files = append(m.snapshot.Files, job.FileProgress{Path: fmt.Sprintf("%d.json", i), Status: status, Message: "falhou"})
+	}
+	out := ansi.Strip(m.View())
+	if got := strings.Count(out, ".json: falhou"); got != maxFileRows {
+		t.Errorf("%d arquivos listados, esperava %d:\n%s", got, maxFileRows, out)
+	}
+	lines := strings.Split(out, "\n")
+	more := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, i18n.T("tui_trans_more", 2)) })
+	if more < 0 || strings.TrimSpace(lines[more+1]) != "" {
+		t.Errorf("falta a contagem do resto seguida de uma linha em branco:\n%s", out)
+	}
+}
+
 func TestViewKeepsHeaderWhenTerminalIsShort(t *testing.T) {
 	game, _ := writeGame(t)
 	m := NewModel(game)
@@ -317,6 +519,20 @@ func TestReviewShowsDetailsInShortTerminal(t *testing.T) {
 	for _, want := range []string{"1/15", "[Armors.json]", "Arquivo:", "Origem:", "Tradução:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("esperava %q na tela de revisão:\n%s", want, out)
+		}
+	}
+}
+
+func TestFileTagsHaveTheSameWidth(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	for _, l := range i18n.Supported {
+		i18n.Set(l)
+		width := ansi.StringWidth(i18n.T("tui_tag_error"))
+		for _, tag := range []string{"tui_tag_partial", "tui_tag_notice"} {
+			if got := ansi.StringWidth(i18n.T(tag)); got != width {
+				t.Errorf("%s: %s tem %d colunas, esperava %d", l, tag, got, width)
+			}
 		}
 	}
 }

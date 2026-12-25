@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/event"
@@ -17,6 +18,8 @@ type FileProgress struct {
 	Message string           `json:"message"`
 	Done    int              `json:"done"`
 	Total   int              `json:"total"`
+	Unread  []string         `json:"unread,omitempty"` // classes do jogo que não puderam ser lidas
+	Outcome string           `json:"-"`                // Message sem o aviso das classes; vazio quando ela não leva o aviso
 }
 
 // Snapshot representa o estado integral do job consultável a qualquer instante (thread-safe).
@@ -187,11 +190,41 @@ func (j *Job) setPhase(phase event.PhaseType, msg string) {
 	j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{Phase: phase, Message: msg})
 }
 
+func (j *Job) setUnread(rel string, classes []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if i, ok := j.fileIndex[rel]; ok {
+		j.files[i].Unread = classes
+	}
+}
+
+// maxUnreadShown limita as classes citadas na mensagem de um arquivo.
+const maxUnreadShown = 3
+
+// MessageNaming monta a mensagem de um arquivo com aviso citando até shown classes. Os
+// nomes vêm antes do resultado porque a coluna da janela corta o fim.
+func (f FileProgress) MessageNaming(shown int) string {
+	names := strings.Join(f.Unread[:min(len(f.Unread), shown)], ", ")
+	if rest := len(f.Unread) - shown; rest > 0 {
+		names = i18n.T("job_file_unread_more", names, rest)
+	}
+	return i18n.T("job_file_unread", names, f.Outcome)
+}
+
 func (j *Job) updateFile(rel string, status event.StatusType, msg string, done, total int) {
 	j.mu.Lock()
 	i, ok := j.fileIndex[rel]
 	if ok {
-		j.files[i] = FileProgress{Path: rel, Status: status, Message: msg, Done: done, Total: total}
+		f := FileProgress{Path: rel, Status: status, Message: msg, Done: done, Total: total, Unread: j.files[i].Unread}
+		switch status {
+		case event.StatusSuccess, event.StatusCached, event.StatusPartial, event.StatusIgnore:
+			if len(f.Unread) > 0 {
+				f.Outcome = msg
+				f.Message = f.MessageNaming(maxUnreadShown)
+				msg = f.Message
+			}
+		}
+		j.files[i] = f
 	}
 	j.mu.Unlock()
 	if ok {

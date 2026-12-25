@@ -45,6 +45,9 @@ type File struct {
 	// Read, quando definido, lê o conteúdo de um arquivo que só existe dentro de
 	// um contêiner (ex.: .wolf) e não na pasta do jogo.
 	Read func() ([]byte, error)
+	// Unread, quando definido, devolve as classes do jogo que o último Read não
+	// conseguiu ler.
+	Unread func() []string
 }
 
 // Rewriter é implementado pelos formatos que alteram arquivos mesmo sem

@@ -3,8 +3,10 @@ package unity
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/genericjson"
@@ -194,27 +196,36 @@ type translationJsonSceneName struct {
 // ExtractTranslationJSON lê todos os SerializedFiles e bundles de dataDir e devolve
 // um arquivo JSON compatível com ANToolkit.Localization.TranslationJson.
 func ExtractTranslationJSON(dataDir string, langID int) ([]byte, error) {
+	raw, _, err := ExtractTranslation(dataDir, langID)
+	return raw, err
+}
+
+// ExtractTranslation faz o mesmo que ExtractTranslationJSON e devolve também, em
+// ordem alfabética, as classes que não puderam ser lidas: as que ficaram sem árvore de
+// tipos e as que não tiveram nenhum objeto lido. Um objeto danificado é pulado sem
+// aviso quando outro da classe dele foi lido.
+func ExtractTranslation(dataDir string, langID int) (raw []byte, unreadable []string, err error) {
 	pool, err := LoadMetadataPool(filepath.Join(dataDir, "Managed"))
 	if err != nil {
-		return nil, fmt.Errorf("load Managed metadata: %w", err)
+		return nil, nil, fmt.Errorf("load Managed metadata: %w", err)
 	}
 
 	col := newAssetCollector(pool, langID)
 
 	baseFiles, err := listBaseSerializedFiles(dataDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	baseParsed := make([]*SerializedFile, 0, len(baseFiles))
 	baseIndex := make(map[string]*SerializedFile)
 	for _, fp := range baseFiles {
 		raw, err := os.ReadFile(fp)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		sf, err := ParseSerializedFile(filepath.Base(fp), raw)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", filepath.Base(fp), err)
+			return nil, nil, fmt.Errorf("parse %s: %w", filepath.Base(fp), err)
 		}
 		baseParsed = append(baseParsed, sf)
 		baseIndex[strings.ToLower(filepath.Base(fp))] = sf
@@ -253,7 +264,18 @@ func ExtractTranslationJSON(dataDir string, langID int) ([]byte, error) {
 		}
 	}
 
-	return col.marshal()
+	raw, err = col.marshal()
+	return raw, col.classesNotRead(), err
+}
+
+func (c *assetCollector) classesNotRead() []string {
+	names := maps.Clone(c.withoutTree)
+	for class, read := range c.objectRead {
+		if !read {
+			names[class] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 func listBaseSerializedFiles(dataDir string) ([]string, error) {
