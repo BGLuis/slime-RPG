@@ -73,6 +73,8 @@ func RunErrorText(err error) string {
 		return ""
 	case errors.Is(err, context.Canceled):
 		return i18n.T("tui_run_canceled")
+	case errors.Is(err, job.ErrNoFiles):
+		return i18n.T("ui_est_no_files")
 	case errors.Is(err, job.ErrRateLimited):
 		return i18n.T("tui_run_rate_limited")
 	case errors.Is(err, job.ErrProxiesLimited):

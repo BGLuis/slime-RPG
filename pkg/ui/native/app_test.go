@@ -131,10 +131,22 @@ func (h *harness) typeInto(label, text string) {
 	h.Type(text)
 }
 
+func (h *harness) open(path string) {
+	h.t.Helper()
+	h.app.openGame(path)
+	h.waitFor("detecção", func() bool { return !h.app.detecting })
+}
+
+// choose troca a opção de um seletor que mostra from.
+func (h *harness) choose(from, to string) {
+	h.t.Helper()
+	h.click(from)
+	h.click(to)
+}
+
 func (h *harness) configure(root string) {
 	h.t.Helper()
-	h.app.openGame(root)
-	h.waitFor("detecção", func() bool { return !h.app.detecting })
+	h.open(root)
 	h.click(i18n.T("ui_use_game"))
 	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
 }

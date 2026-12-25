@@ -1,6 +1,7 @@
 package native
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -101,6 +102,9 @@ func (a *app) gameScreen(c *ui.Context) {
 			ui.Button(c, i18n.T("ui_browse_folders")).OnClick(a.browse)
 		})
 		muted(c, i18n.T("ui_drop_hint"))
+		if a.detected != nil && !a.detecting {
+			a.extractorSelect(c)
+		}
 		a.errorLine(c)
 		switch {
 		case a.detecting:
@@ -111,7 +115,7 @@ func (a *app) gameScreen(c *ui.Context) {
 		case a.hasGame():
 			card(c).Children(func() {
 				ui.Text(c, a.game.GameName).FontSize(18).Bold()
-				muted(c, i18n.T("tui_cfg_info", a.game.Engine, a.game.DataDir, a.game.FileCount))
+				muted(c, a.gameInfo())
 				ui.Row(c).Children(func() {
 					ui.PrimaryButton(c, i18n.T("ui_use_game")).OnClick(func() {
 						a.screen, a.errMsg = screenConfigure, ""
@@ -119,6 +123,32 @@ func (a *app) gameScreen(c *ui.Context) {
 				})
 			})
 		}
+	})
+}
+
+// gameInfo omite a contagem de arquivos quando o extrator escolhido não é o
+// detectado: ela só vale para a engine que a detecção encontrou.
+func (a *app) gameInfo() string {
+	if a.game.Engine != a.detected.Engine {
+		return fmt.Sprintf("%s · %s", a.game.Engine, a.game.DataDir)
+	}
+	return i18n.T("tui_cfg_info", a.game.Engine, a.game.DataDir, a.game.FileCount)
+}
+
+func (a *app) extractorSelect(c *ui.Context) {
+	labels := make([]string, len(extractorIDs))
+	for i, id := range extractorIDs {
+		labels[i] = i18n.T("extractor_" + cmp.Or(id, "auto"))
+	}
+	ui.Column(c).Gap(6).Children(func() {
+		muted(c, i18n.T("ui_label_extractor"))
+		ui.Row(c).Children(func() {
+			chosen := labels[slices.Index(extractorIDs, a.extractor)]
+			if ui.Select(c, &chosen, labels).Label(i18n.T("ui_label_extractor")).Width(360).Changed() {
+				a.setExtractor(extractorIDs[slices.Index(labels, chosen)])
+			}
+		})
+		muted(c, i18n.T("ui_extractor_hint")).FontSize(12)
 	})
 }
 
@@ -171,7 +201,7 @@ func (a *app) configureScreen(c *ui.Context) {
 
 func (a *app) options(c *ui.Context) {
 	ui.Text(c, a.game.GameName).FontSize(20).Bold()
-	muted(c, i18n.T("tui_cfg_info", a.game.Engine, a.game.DataDir, a.game.FileCount))
+	muted(c, a.gameInfo())
 
 	ui.Segmented(c, &a.provider, "Google", "DeepL", "Ollama", i18n.T("tui_provider_memory")).Label(i18n.T("ui_label_service"))
 	muted(c, i18n.T(providerHints[a.provider])).FontSize(12)
@@ -233,11 +263,14 @@ func (a *app) estimatePanel(c *ui.Context) {
 		if e.EstimatedDuration > 0 {
 			pair(c, i18n.T("ui_stat_time"), "~ "+e.EstimatedDuration.Round(time.Second).String())
 		}
+		if a.noFiles() {
+			ui.Text(c, i18n.T("ui_est_no_files")).TextColor(t.Warning)
+		}
 		pair(c, i18n.T("ui_stat_backup"), e.BackupPath)
 	}
 	ui.Spacer(c)
 	a.errorLine(c)
-	ui.PrimaryButton(c, i18n.T("ui_btn_translate")).OnClick(a.start)
+	ui.PrimaryButton(c, i18n.T("ui_btn_translate")).Disabled(a.noFiles()).OnClick(a.start)
 	ui.Button(c, i18n.T("gui_back")).OnClick(a.back)
 }
 

@@ -35,6 +35,9 @@ var providerIDs = []string{"google", "deepl", "ollama", ""}
 
 var providerHints = []string{"ui_hint_google", "ui_hint_deepl", "ui_hint_ollama", "tui_hint_memory"}
 
+// extractorIDs são os extratores do seletor (chaves i18n "extractor_<id>"); "" é a detecção automática.
+var extractorIDs = []string{"", "rpgmaker", "wolfrpg", "antoolkit", "unityloc", "godot", "csv", "json"}
+
 // deps são os pontos de contato com a janela e o sistema, trocados nos testes.
 type deps struct {
 	// post executa fn na thread principal e pede um novo quadro.
@@ -56,7 +59,9 @@ type app struct {
 
 	pathInput string
 	gamePath  string
-	game      *detector.DetectionResult
+	detected  *detector.DetectionResult // resultado da detecção automática
+	extractor string                    // escolhido pelo usuário; "" usa a detecção
+	game      *detector.DetectionResult // detected com o extrator escolhido
 	detecting bool
 	detectSeq int
 
@@ -122,19 +127,33 @@ func (a *app) openGame(path string) {
 
 func (a *app) setGame(path string, det *detector.DetectionResult, err error) {
 	a.detecting = false
-	a.gamePath, a.game = path, det
-	a.fields = map[string]string{}
-	switch {
-	case err != nil:
-		a.game = nil
+	a.gamePath, a.detected = path, det
+	a.source = "ja"
+	if det != nil && det.ProbableLang != "" {
+		a.source = det.ProbableLang
+	}
+	a.setExtractor("")
+	if err != nil {
 		a.errMsg = i18n.T("gui_open_fail", path, err.Error())
-	case !a.hasGame():
-		a.errMsg = i18n.T("tui_no_game_found", path)
-	default:
-		a.source = "ja"
-		if det.ProbableLang != "" {
-			a.source = det.ProbableLang
+	}
+}
+
+// setExtractor troca o extrator do jogo aberto. As opções preenchidas eram do anterior.
+func (a *app) setExtractor(id string) {
+	a.extractor, a.game, a.errMsg = id, a.detected, ""
+	a.fields = map[string]string{}
+	if a.detected == nil {
+		return
+	}
+	if id != "" {
+		var err error
+		if a.game, err = formats.ForceExtractor(a.detected, id); err != nil {
+			a.errMsg = err.Error()
+			return
 		}
+	}
+	if !a.hasGame() {
+		a.errMsg = i18n.T("tui_no_game_found", a.gamePath)
 	}
 }
 
@@ -186,7 +205,9 @@ func (a *app) config() job.Config {
 		EnableProxies:    a.proxies,
 		BackupEnabled:    true,
 		MemoryOnly:       a.memoryOnly(),
+		Extractor:        a.extractor,
 		ExtractorOptions: a.extractorOptions(),
+		RequireFiles:     true,
 	}
 	if cfg.MemoryOnly {
 		cfg.ProviderName = providerIDs[0]
@@ -204,7 +225,7 @@ func (a *app) providerParams(cfg job.Config) session.ProviderParams {
 // syncEstimate agenda uma nova estimativa quando algo que a influencia mudou.
 func (a *app) syncEstimate() {
 	cfg := a.config()
-	key := fmt.Sprint(cfg.GamePath, "|", a.provider, "|", strings.TrimSpace(a.apiKey) != "", "|", cfg.SourceLang, "|", cfg.TargetLang, "|", cfg.Incremental, "|", cfg.ExtractorOptions)
+	key := fmt.Sprint(cfg.GamePath, "|", a.provider, "|", strings.TrimSpace(a.apiKey) != "", "|", cfg.SourceLang, "|", cfg.TargetLang, "|", cfg.Incremental, "|", cfg.Extractor, "|", cfg.ExtractorOptions)
 	if key == a.estimateKey {
 		return
 	}
@@ -257,7 +278,15 @@ func (a *app) runEstimate(ctx context.Context, cfg job.Config, prov provider.Pro
 	return job.NewJob(cfg, nil, mem, prov).Estimate(ctx)
 }
 
+// noFiles diz se o extrator em uso não achou nada para traduzir no jogo.
+func (a *app) noFiles() bool {
+	return !a.estimating && a.estimate != nil && a.estimate.FilesTotal == 0
+}
+
 func (a *app) start() {
+	if a.noFiles() {
+		return
+	}
 	if err := a.startJob(); err != nil {
 		a.errMsg = err.Error()
 	}

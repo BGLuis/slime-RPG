@@ -266,6 +266,19 @@ func TestRunRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+// Sem RequireFiles, como na CLI e na TUI, um jogo sem arquivos do extrator termina sem erro.
+func TestRunWithoutFilesOnlyFailsWhenTheyAreRequired(t *testing.T) {
+	for _, require := range []bool{false, true} {
+		game := writeGame(t)
+		cfg := baseConfig(game)
+		cfg.Extractor, cfg.RequireFiles = "csv", require
+		_, err := runJob(t, cfg, newMemory(t), &fakeProvider{})
+		if require != errors.Is(err, ErrNoFiles) || (!require && err != nil) {
+			t.Errorf("RequireFiles = %v: err = %v", require, err)
+		}
+	}
+}
+
 func TestEstimateCountsCachedSegments(t *testing.T) {
 	game := writeGame(t)
 	mem := newMemory(t)

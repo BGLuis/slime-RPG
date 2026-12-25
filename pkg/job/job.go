@@ -25,6 +25,7 @@ var (
 	ErrNoGameSelected    = errors.New("no game path specified")
 	ErrSameLanguage      = errors.New("source and target languages must differ")
 	ErrNoProvider        = errors.New("a translation provider is required unless memory-only mode is enabled")
+	ErrNoFiles           = errors.New("the extractor found no file to translate in the game")
 	ErrRateLimited       = errors.New("provider rate limit reached: enable the proxy pool or use a VPN and run again")
 	ErrProxiesLimited    = errors.New("provider rate limit reached even with the proxy pool: wait or use a VPN and run again")
 	ErrReviewRejected    = errors.New("translation rejected during manual review: no files were written")
@@ -195,6 +196,9 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		return err
 	}
 	defer plan.Close()
+	if j.cfg.RequireFiles && len(plan.Files) == 0 {
+		return ErrNoFiles
+	}
 	j.mu.Lock()
 	j.detection = det
 	j.mu.Unlock()
