@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/engine"
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
@@ -122,13 +123,15 @@ func (j *Job) Estimate(ctx context.Context) (*event.EstimateEvent, error) {
 	}
 
 	cached := 0
-	uncachedChars := 0
+	var uncached []string
+	seen := make(map[string]bool)
 	hits := j.lookup(ctx, sources)
 	for _, src := range sources {
 		if _, ok := hits[src]; ok {
 			cached++
-		} else {
-			uncachedChars += len([]rune(src))
+		} else if !seen[src] {
+			seen[src] = true
+			uncached = append(uncached, src)
 		}
 	}
 
@@ -143,20 +146,20 @@ func (j *Job) Estimate(ctx context.Context) (*event.EstimateEvent, error) {
 		FilesToProcess:    len(files),
 		SegmentsTotal:     len(sources),
 		SegmentsCached:    cached,
-		EstimatedDuration: j.estimateDuration(uncachedChars),
+		EstimatedDuration: j.estimateDuration(uncached),
 		BackupPath:        backupDir,
 	}
 	j.bus.PublishEvent(event.EventEstimate, *est)
 	return est, nil
 }
 
-// estimateDuration supõe ~1,5s por lote cheio, dividido pela concorrência do provedor.
-func (j *Job) estimateDuration(chars int) time.Duration {
-	if chars == 0 || j.cfg.MemoryOnly || j.prov == nil {
+// estimateDuration supõe ~1,5s por lote, dividido pela concorrência do provedor.
+func (j *Job) estimateDuration(texts []string) time.Duration {
+	if len(texts) == 0 || j.cfg.MemoryOnly || j.prov == nil {
 		return 0
 	}
 	caps := provider.CapabilitiesOf(j.prov)
-	batches := (chars + caps.MaxChars - 1) / caps.MaxChars
+	batches := engine.CountBatches(texts, caps)
 	waves := (batches + caps.Concurrency - 1) / caps.Concurrency
 	return time.Duration(waves) * 1500 * time.Millisecond
 }

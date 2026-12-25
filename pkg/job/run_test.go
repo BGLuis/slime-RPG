@@ -3,12 +3,14 @@ package job
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
@@ -297,6 +299,62 @@ func TestEstimateCountsCachedSegments(t *testing.T) {
 	}
 	if _, err := os.Stat(game + "-ja"); !os.IsNotExist(err) {
 		t.Error("a estimativa não pode criar o backup")
+	}
+}
+
+type limitedProvider struct {
+	fakeProvider
+	caps provider.Capabilities
+}
+
+func (p *limitedProvider) Capabilities() provider.Capabilities { return p.caps }
+
+// O jogo tem 5 textos curtos, um deles repetido: caberiam num lote só, mas o
+// provedor limita quantos textos vão em cada pedido.
+func TestEstimateTimeFollowsTheItemLimitOfTheProvider(t *testing.T) {
+	for _, tc := range []struct {
+		items, concurrency int
+		want               time.Duration
+	}{
+		{0, 1, 1500 * time.Millisecond},
+		{1, 1, 6 * time.Second},
+		{1, 4, 1500 * time.Millisecond},
+		{3, 1, 3 * time.Second},
+	} {
+		prov := &limitedProvider{caps: provider.Capabilities{MaxChars: 5000, MaxItems: tc.items, Concurrency: tc.concurrency}}
+		est, err := NewJob(baseConfig(writeGame(t)), nil, newMemory(t), prov).Estimate(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if est.EstimatedDuration != tc.want {
+			t.Errorf("%d texto(s) por lote, %d por vez: %v, quer %v", tc.items, tc.concurrency, est.EstimatedDuration, tc.want)
+		}
+	}
+}
+
+// O provedor une os textos com um delimitador, e o motor o conta no tamanho do lote.
+func TestEstimateTimeCountsTheDelimiterBetweenShortTexts(t *testing.T) {
+	game := filepath.Join(t.TempDir(), "Jogo")
+	var texts []string
+	for i := range 10000 {
+		texts = append(texts, fmt.Sprintf(`{"text":"文%06d"}`, i))
+	}
+	if err := os.MkdirAll(game, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(game, "falas.json"), []byte("["+strings.Join(texts, ",")+"]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := baseConfig(game)
+	cfg.Extractor = "json"
+	prov := &limitedProvider{caps: provider.Capabilities{MaxChars: 5000, Concurrency: 4}}
+	est, err := NewJob(cfg, nil, newMemory(t), prov).Estimate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 7 caracteres e 16 do delimitador: 217 textos por lote, 47 lotes, 12 rodadas de 4.
+	if want := 18 * time.Second; est.SegmentsTotal != 10000 || est.EstimatedDuration != want {
+		t.Errorf("%d textos em %v, quer 10000 em %v", est.SegmentsTotal, est.EstimatedDuration, want)
 	}
 }
 
