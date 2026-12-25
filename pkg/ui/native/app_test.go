@@ -3,9 +3,11 @@ package native
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +46,7 @@ func writeGame(t *testing.T) (root, mapPath string) {
 
 type fakeProvider struct {
 	block   bool
+	skip    []string // devolvidos sem traduzir
 	entered chan struct{}
 	once    sync.Once
 
@@ -64,6 +67,9 @@ func (f *fakeProvider) TranslateBatch(ctx context.Context, texts []string, sourc
 	out := make([]string, len(texts))
 	for i, s := range texts {
 		out[i] = "PT[" + s + "]"
+		if slices.Contains(f.skip, s) {
+			out[i] = s
+		}
 	}
 	return out, nil
 }
@@ -95,6 +101,7 @@ func newHarness(t *testing.T) *harness {
 		},
 		saveLanguage: func(i18n.Lang) error { return nil },
 		setTitle:     func(string) {},
+		closeWindow:  func() {},
 	})
 	h.Tester = ui.NewTester(h.app.view, 1080, 720)
 	t.Cleanup(h.app.shutdown)
@@ -153,14 +160,30 @@ func (h *harness) configure(root string) {
 	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
 }
 
-// snapshot grava o quadro atual em SLIME_UI_SNAPSHOTS, para inspeção visual.
+// snapshot grava o quadro atual em SLIME_UI_SNAPSHOTS, para inspeção visual, nos
+// dois idiomas e no tamanho padrão e mínimo da janela.
 func (h *harness) snapshot(name string) {
 	h.t.Helper()
 	dir := os.Getenv("SLIME_UI_SNAPSHOTS")
 	if dir == "" {
 		return
 	}
-	f, err := os.Create(filepath.Join(dir, name+".png"))
+	lang := i18n.Current()
+	for _, l := range i18n.Supported {
+		h.app.setLanguage(l)
+		for _, size := range [][2]int{{920, 620}, {1080, 720}} {
+			h.SetSize(size[0], size[1])
+			h.Frame()
+			h.writeImage(filepath.Join(dir, fmt.Sprintf("%s-%s-%d.png", name, l, size[0])))
+		}
+	}
+	h.app.setLanguage(lang)
+	h.Frame()
+}
+
+func (h *harness) writeImage(path string) {
+	h.t.Helper()
+	f, err := os.Create(path)
 	if err != nil {
 		h.t.Fatal(err)
 	}

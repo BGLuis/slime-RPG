@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"errors"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
 	"github.com/BGLuis/slime-rpg/pkg/event"
@@ -64,7 +63,7 @@ func (j *Job) postCheck(ctx context.Context, ws *workspace.Workspace, plan *form
 		return nil, nil, err
 	}
 	if res.Report.HasErrors() && !onlyPreexistingRuntimeErrors(ctx, backupDir, res.Report) {
-		broken = errors.New(i18n.T("job_check_errors", res.Report.ErrorCount(), res.Report.Issues[0].Message))
+		broken = i18n.NewError("job_check_errors", res.Report.ErrorCount(), res.Report.Issues[0].Message)
 	}
 	return reverted, broken, nil
 }

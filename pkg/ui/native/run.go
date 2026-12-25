@@ -34,6 +34,7 @@ func Run(initialPath string) error {
 		openPath:      mygo.Shell.OpenPath,
 		saveLanguage:  saveLanguage,
 		setTitle:      func(title string) { win.SetTitle(title) },
+		closeWindow:   func() { win.Close() },
 		newProvider:   session.NewProvider,
 		openMemory:    session.OpenMemory,
 		estimateDelay: 400 * time.Millisecond,
@@ -46,6 +47,12 @@ func Run(initialPath string) error {
 			MinWidth:  920,
 			MinHeight: 620,
 			Content:   ui.View(a.view),
+		})
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if !a.canClose() {
+				e.PreventDefault()
+				win.Invalidate()
+			}
 		})
 		a.openGame(initialPath)
 	})

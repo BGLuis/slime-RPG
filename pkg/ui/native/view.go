@@ -49,6 +49,8 @@ func (a *app) view(c *ui.Context) {
 			a.configureScreen(c)
 		case screenRun:
 			a.runScreen(c)
+		case screenReview:
+			a.reviewScreen(c)
 		}
 	})
 }
@@ -59,7 +61,7 @@ func (a *app) header(c *ui.Context) {
 		ui.Text(c, "Slime").Bold().FontSize(18).TextColor(t.Accent)
 		for i, key := range []string{"ui_step_game", "ui_step_configure", "ui_step_translate"} {
 			step := ui.Text(c, i18n.T(key)).TextColor(t.TextMuted)
-			if screen(i) == a.screen {
+			if screen(i) == min(a.screen, screenRun) {
 				step.TextColor(t.Text).Bold()
 			}
 		}
@@ -201,10 +203,10 @@ func (a *app) field(c *ui.Context, value *string, label, help string) ui.Element
 
 func (a *app) configureScreen(c *ui.Context) {
 	ui.Row(c.Key("configure")).Grow(1).MinHeight(0).Padding(24).Gap(16).AlignItems(ui.Stretch).Children(func() {
-		ui.Scroll(c).Grow(3).Basis(0).Children(func() {
+		ui.Scroll(c).Grow(3).Basis(0).MinWidth(0).Children(func() {
 			card(c).Children(func() { a.options(c) })
 		})
-		card(c).Grow(2).Basis(0).Children(func() { a.estimatePanel(c) })
+		card(c).Grow(2).Basis(0).MinWidth(0).Children(func() { a.estimatePanel(c) })
 	})
 	a.syncEstimate()
 }
@@ -367,13 +369,17 @@ func (a *app) result(c *ui.Context) {
 	if s.BackupPath != "" {
 		pair(c, i18n.T("tui_where_backup"), s.BackupPath)
 	}
+	a.writeNotice(c)
 	ui.Row(c).Gap(8).Children(func() {
 		ui.PrimaryButton(c, i18n.T("ui_btn_open_game")).OnClick(func() { a.openInFileManager(a.game.DataDir) })
 		if s.BackupPath != "" {
 			ui.Button(c, i18n.T("gui_open_backup")).OnClick(func() { a.openInFileManager(s.BackupPath) })
 		}
-		ui.Button(c, i18n.T("gui_back")).OnClick(a.back)
-		ui.Button(c, i18n.T("ui_btn_new_game")).OnClick(a.newGame)
+		if a.reviewable {
+			ui.Button(c, i18n.T("ui_review_title")).Disabled(a.writing).OnClick(a.openReview)
+		}
+		ui.Button(c, i18n.T("gui_back")).Disabled(a.writing).OnClick(a.back)
+		ui.Button(c, i18n.T("ui_btn_new_game")).Disabled(a.writing).OnClick(a.newGame)
 	})
 }
 

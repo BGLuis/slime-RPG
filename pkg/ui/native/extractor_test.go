@@ -105,6 +105,22 @@ func TestChosenExtractorReplacesTheDetectedOne(t *testing.T) {
 	}
 }
 
+func TestChangingOnlyTheExtractorEstimatesAgain(t *testing.T) {
+	h := newHarness(t)
+	root, _ := writeUnknownGame(t)
+	h.open(root)
+	h.choose(i18n.T("extractor_auto"), i18n.T("extractor_csv"))
+	h.click(i18n.T("ui_use_game"))
+	h.waitFor("estimativa do csv", func() bool { return !h.app.estimating })
+	h.click(i18n.T("gui_back"))
+	h.choose(i18n.T("extractor_csv"), i18n.T("extractor_json"))
+	h.click(i18n.T("ui_use_game"))
+	h.waitFor("estimativa do json", func() bool { return !h.app.estimating })
+	if est := h.app.estimate; est == nil || est.SegmentsTotal != 1 {
+		t.Errorf("estimativa = %+v, quer a do extrator novo", est)
+	}
+}
+
 // As chaves das opções mudam de um extrator para o outro: uma opção que sobrasse
 // iria para o job sem aparecer na tela.
 func TestChangingTheExtractorClearsItsOptions(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
+	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 	"github.com/BGLuis/slime-rpg/pkg/provider/proxy"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
@@ -25,6 +26,7 @@ const (
 	screenGame screen = iota
 	screenConfigure
 	screenRun
+	screenReview
 )
 
 const progressInterval = 100 * time.Millisecond
@@ -48,6 +50,7 @@ type deps struct {
 	// saveLanguage grava o idioma da interface para as próximas execuções.
 	saveLanguage func(l i18n.Lang) error
 	setTitle     func(title string)
+	closeWindow  func()
 	// estimateDelay evita reestimar a cada tecla digitada nas opções.
 	estimateDelay time.Duration
 }
@@ -84,6 +87,7 @@ type app struct {
 	cancelEstimate       context.CancelFunc
 
 	job         *job.Job
+	mem         *memory.TranslationMemory // do job atual: a revisão ainda grava nela
 	snapshot    job.Snapshot
 	cancelRun   context.CancelFunc
 	runDone     chan struct{}
@@ -95,6 +99,14 @@ type app struct {
 	phaseMsg    string
 	throttleMsg string
 	files       ui.ListState
+
+	reviewable bool // o job terminou com textos para revisar
+	review     reviewState
+	unwritten  bool       // há correção que ainda não foi mandada para o jogo
+	writing    bool       // as correções estão indo para os arquivos do jogo
+	writeDone  chan error // resultado da gravação que a janela ainda não mostrou
+	written    int
+	writeErr   error
 }
 
 func newApp(d deps) *app {
@@ -315,6 +327,9 @@ func (a *app) startJob() error {
 	if a.job != nil && !a.finished {
 		return job.ErrJobAlreadyRunning
 	}
+	if a.writing {
+		return i18n.NewError("tui_review_writing")
+	}
 	cfg := a.config()
 	if err := formats.ValidateOptions(cfg.ExtractorOptions); err != nil {
 		return err
@@ -334,6 +349,7 @@ func (a *app) startJob() error {
 		return err
 	}
 	a.stopEstimate()
+	a.closeMemory()
 
 	bus := event.NewBus()
 	events := bus.SubscribeEvents(4096)
@@ -341,10 +357,11 @@ func (a *app) startJob() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
-	a.job, a.cancelRun, a.runDone = j, cancel, done
+	a.job, a.mem, a.cancelRun, a.runDone = j, mem, cancel, done
 	a.snapshot = j.Snapshot()
 	a.runErr, a.phaseMsg, a.throttleMsg = nil, "", ""
 	a.finished, a.paused, a.canceling, a.askCancel = false, false, false, false
+	a.reviewable, a.unwritten, a.written, a.writeErr = false, false, 0, nil
 	a.screen = screenRun
 
 	go a.watch(j, events)
@@ -352,7 +369,6 @@ func (a *app) startJob() error {
 		err := j.Run(ctx)
 		cancel()
 		bus.Close()
-		_ = mem.Close()
 		close(done)
 		a.post(func() { a.finishRun(j, err) })
 	}()
@@ -400,6 +416,7 @@ func (a *app) finishRun(j *job.Job, err error) {
 	}
 	a.snapshot, a.runErr = j.Snapshot(), err
 	a.finished, a.paused, a.canceling, a.askCancel = true, false, false, false
+	a.reviewable = len(j.SegmentsForReview()) > 0
 }
 
 func (a *app) canPause() bool {
@@ -431,22 +448,37 @@ func (a *app) back() {
 	case a.screen == screenConfigure:
 		a.stopEstimate()
 		a.screen, a.err = screenGame, nil
-	case a.screen == screenRun && a.finished:
+	case a.screen == screenReview:
+		a.closeReview()
+	case a.screen == screenRun && a.finished && !a.writing:
 		a.screen, a.err = screenConfigure, nil
 	}
 }
 
 func (a *app) newGame() {
+	if a.writing {
+		return
+	}
 	a.stopEstimate()
 	a.screen, a.err = screenGame, nil
 }
 
-// shutdown cancela o que estiver rodando e espera o job terminar, para não
-// encerrar o processo no meio da gravação dos arquivos do jogo.
+func (a *app) closeMemory() {
+	if a.mem != nil {
+		_ = a.mem.Close()
+		a.mem = nil
+	}
+}
+
+// shutdown cancela o que estiver rodando e espera o job e a gravação das
+// correções terminarem, para não encerrar o processo no meio da gravação dos
+// arquivos do jogo.
 func (a *app) shutdown() {
 	a.stopEstimate()
 	if a.job != nil {
 		a.cancelRun()
 		<-a.runDone
+		a.finishCorrections()
+		a.closeMemory()
 	}
 }
