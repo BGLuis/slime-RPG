@@ -3,6 +3,7 @@ package unity
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 )
@@ -10,6 +11,8 @@ import (
 type assetCollector struct {
 	pool   *MetadataPool
 	langID int
+
+	baseScripts map[*ObjectEntry]MonoScriptInfo
 
 	dialogues        []translationJsonDialogue
 	seenDialogues    map[string]bool
@@ -53,8 +56,19 @@ func (c *assetCollector) isItemClass(asm, full string) bool {
 	return v
 }
 
-func (c *assetCollector) processFiles(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
+func (c *assetCollector) processBaseFiles(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
+	c.baseScripts = readScripts(files)
+	c.processFiles(files, c.baseScripts, filesByBase)
+}
+
+// Os scripts do bundle não ficam no coletor: cada chave segura o arquivo dela inteiro na memória.
+func (c *assetCollector) processBundle(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
 	scripts := readScripts(files)
+	maps.Copy(scripts, c.baseScripts)
+	c.processFiles(files, scripts, filesByBase)
+}
+
+func (c *assetCollector) processFiles(files []*SerializedFile, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) {
 	for _, sf := range files {
 		for _, obj := range sf.Objects {
 			if obj.ClassID != classIDMonoBehaviour {
