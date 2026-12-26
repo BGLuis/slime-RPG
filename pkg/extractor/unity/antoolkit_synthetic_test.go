@@ -375,9 +375,12 @@ func TestExtractTranslationJSONWithClassMissingFromAssemblies(t *testing.T) {
 	root := writeGameWith(t, func(a *unitytest.Assembly) {
 		a.Types = slices.DeleteFunc(a.Types, func(typ unitytest.Type) bool { return typ.Name == "Asuna.Journal.JournalEntry" })
 	})
-	raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+	raw, unreadable, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(unreadable, []string{"Asuna.Journal.JournalEntry"}) {
+		t.Errorf("unreadable = %q, want only Asuna.Journal.JournalEntry", unreadable)
 	}
 	var doc translationJson
 	if err := json.Unmarshal(raw, &doc); err != nil {

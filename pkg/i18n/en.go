@@ -137,6 +137,8 @@ EXAMPLES:
 	"job_file_reverted":     "Part reverted to the original by the check",
 	"job_file_cached":       "Resolved from the Translation Memory",
 	"job_file_done":         "Processed successfully",
+	"job_file_unread":       "Texts not read: %s (game classes). %s",
+	"job_file_unread_more":  "%s and %d more",
 
 	"summary_failed":  "--- Files that failed processing ---",
 	"summary_partial": "--- Partially translated files (<100%) ---",
@@ -295,6 +297,7 @@ EXAMPLES:
 	"tui_result_counts":        "%s %d complete   %s %d partial   %s %d with errors   %s %d new in memory   %s %d from memory\n\n",
 	"tui_tag_partial":          "partial",
 	"tui_tag_error":            "error  ",
+	"tui_tag_notice":           "notice ",
 	"tui_where_backup":         "Original (backup)",
 	"tui_where_log":            "Log",
 	"tui_result_exit":          "Exit code %d · in the CLI, use --json for automation\n",

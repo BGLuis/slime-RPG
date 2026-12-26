@@ -277,6 +277,12 @@ func TestUnityANToolkitPlanAndSlotOption(t *testing.T) {
 	if len(plan.Files) != 1 || plan.Files[0].Rel != "Game_Data/StreamingAssets/Languages/ru_translation.tjson" {
 		t.Fatalf("plan.Files = %+v", plan.Files)
 	}
+	if err := os.RemoveAll(managed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Files[0].Read(); err == nil {
+		t.Error("ler um jogo sem as DLLs deveria falhar")
+	}
 }
 
 func TestUnityLocalizationPlanAndLocaleOption(t *testing.T) {

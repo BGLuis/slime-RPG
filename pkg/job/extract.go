@@ -97,6 +97,9 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 			j.updateFile(f.Rel, event.StatusProcessing, i18n.T("job_extracting"), 0, 0)
 			if f.Read != nil {
 				ef.data, ef.err = f.Read()
+				if f.Unread != nil {
+					j.setUnread(f.Rel, f.Unread())
+				}
 				if ef.err == nil {
 					ef.err = preserveOriginal(backupDir, f.Rel, ef.data)
 				}

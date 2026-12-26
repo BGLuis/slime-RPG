@@ -220,12 +220,15 @@ func (p *Plan) addANToolkit(det *detector.DetectionResult, format Format, slotOv
 		dataRel = ""
 	}
 	rel := filepath.ToSlash(filepath.Join(dataRel, "StreamingAssets", "Languages", spec.FileName))
+	var unread []string
 	p.Files = append(p.Files, File{
 		Rel:    rel,
 		Format: format,
-		Read: func() ([]byte, error) {
-			return unity.ExtractTranslationJSON(dataDir, spec.LangID)
+		Read: func() (raw []byte, err error) {
+			raw, unread, err = unity.ExtractTranslation(dataDir, spec.LangID)
+			return raw, err
 		},
+		Unread: func() []string { return unread },
 	})
 	return nil
 }
