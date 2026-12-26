@@ -125,6 +125,11 @@ func TestEscapeClosesTheOpenSelectorInsteadOfGoingBack(t *testing.T) {
 // O aviso fica na tela até o usuário resolver o problema: trocado o idioma, ele
 // precisa continuar legível.
 func TestWarningOnTheScreenFollowsTheLanguage(t *testing.T) {
+	// No Windows o caminho absoluto leva a letra da unidade.
+	missing, err := filepath.Abs("/nao/existe")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		show   func(t *testing.T, h *harness)
 		pt, en string
@@ -167,10 +172,10 @@ func TestWarningOnTheScreenFollowsTheLanguage(t *testing.T) {
 		},
 		"caminho que não existe": {
 			show: func(t *testing.T, h *harness) {
-				h.open("/nao/existe")
+				h.open(missing)
 			},
-			pt: "Não foi possível abrir /nao/existe: path does not exist",
-			en: "Could not open /nao/existe: path does not exist",
+			pt: "Não foi possível abrir " + missing + ": path does not exist",
+			en: "Could not open " + missing + ": path does not exist",
 		},
 		"pasta que o sistema não abre": {
 			show: func(t *testing.T, h *harness) {
