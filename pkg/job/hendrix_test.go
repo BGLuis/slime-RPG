@@ -179,3 +179,40 @@ func TestJob_HendrixLocalizationEndToEnd(t *testing.T) {
 		t.Errorf("segunda execução incremental não deveria chamar o provedor (antes=%d depois=%d)", callsBefore, prov.calls.Load())
 	}
 }
+
+// Sem texto no idioma pedido, o job para antes de alterar o jogo e a mensagem diz
+// quais colunas servem.
+func TestJob_HendrixRefusesAnotherSourceLanguage(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "HendrixGame")
+	files := map[string]string{
+		"index.html":        "<html></html>",
+		"js/rmmz_core.js":   "// rmmz",
+		"data/System.json":  `{"gameTitle":"x"}`,
+		"js/plugins.js":     `var $plugins = [{"name":"Hendrix_Localization","status":true,"parameters":{"Languages":"[\"{\\\"Name\\\":\\\"English\\\",\\\"Symbol\\\":\\\"en\\\"}\"]","Default Language":"en"}}];`,
+		"game_messages.csv": "Original,jp,en\n\\T[1],,Sword tale\n\\T[2],,Potion tale\n",
+	}
+	for rel, body := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bus := event.NewBus()
+	defer bus.Close()
+	prov := &countingStubProvider{}
+	err := NewJob(Config{GamePath: root, ProviderName: "stub", SourceLang: "ja", TargetLang: "pt", BackupEnabled: true}, bus, nil, prov).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "ja") || !strings.Contains(err.Error(), "en") {
+		t.Fatalf("erro = %v, deveria citar o idioma pedido e as colunas com texto", err)
+	}
+	if prov.calls.Load() != 0 {
+		t.Error("o provedor não deveria ser chamado")
+	}
+	for rel, want := range files {
+		if got, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); string(got) != want {
+			t.Errorf("%s foi alterado", rel)
+		}
+	}
+}

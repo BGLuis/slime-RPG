@@ -81,7 +81,10 @@ func TestDetectAndPlan(t *testing.T) {
 		{"auto", "pt", "jp", "pt"}, // Default Language = jp
 	}
 	for _, tc := range cases {
-		p := info.NewPlan(tc.src, tc.tgt)
+		p, err := info.NewPlan(tc.src, tc.tgt)
+		if err != nil {
+			t.Fatalf("NewPlan(%q, %q) falhou: %v", tc.src, tc.tgt, err)
+		}
 		if p.SourceSymbol != tc.wantSrc || p.Target.Symbol != tc.wantTgt {
 			t.Errorf("NewPlan(%q, %q) = (src=%q, tgt=%q), want (%q, %q)",
 				tc.src, tc.tgt, p.SourceSymbol, p.Target.Symbol, tc.wantSrc, tc.wantTgt)
@@ -271,10 +274,15 @@ func TestCloneLocalizedImages(t *testing.T) {
 	if !ok {
 		t.Fatal("Detect falhou")
 	}
-	plan := info.NewPlan("en", "pt-BR")
+	plan, err := info.NewPlan("en", "pt-BR")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	outDir := t.TempDir()
-	if err := plan.CloneLocalizedImages(outDir); err != nil {
+	writeFile(t, root, "img/pictures/maps/en/A_map_003.png", "MAP3_EN")
+	outDir, finalDir := t.TempDir(), t.TempDir()
+	writeFile(t, finalDir, "img/pictures/maps/pt/A_map_003.png", "CUSTOM_PT")
+	if err := plan.CloneLocalizedImages(outDir, finalDir); err != nil {
 		t.Fatalf("CloneLocalizedImages falhou: %v", err)
 	}
 
@@ -288,5 +296,257 @@ func TestCloneLocalizedImages(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "img/pictures/maps/pt/A_map_002.png")); !os.IsNotExist(err) {
 		t.Error("não deveria clonar arquivo que já existe para pt")
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "img/pictures/maps/pt/A_map_003.png")); !os.IsNotExist(err) {
+		t.Error("a imagem trocada na pasta de saída não deveria ser copiada por cima")
+	}
+}
+
+// pluginsWith monta um plugins.js com o plugin ativo e os símbolos dados.
+func pluginsWith(t *testing.T, defaultLang string, symbols ...string) string {
+	t.Helper()
+	items := make([]string, 0, len(symbols))
+	for _, sym := range symbols {
+		item, err := json.Marshal(LanguageEntry{Name: sym, Symbol: sym, FontSize: "26"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, string(item))
+	}
+	langs, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugins, err := json.Marshal([]any{map[string]any{
+		"name": pluginBaseName, "status": true,
+		"parameters": map[string]any{"Languages": string(langs), "Default Language": defaultLang},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "var $plugins =\n" + string(plugins) + ";\n"
+}
+
+func detectGame(t *testing.T, plugins, csv string) (*Info, bool) {
+	t.Helper()
+	root := t.TempDir()
+	writeFile(t, root, "data/System.json", `{}`)
+	writeFile(t, root, "js/plugins.js", plugins)
+	writeFile(t, root, "game_messages.csv", csv)
+	return Detect(root, filepath.Join(root, "data"))
+}
+
+// translateCSV passa a tabela por Extract e Inject, marcando cada tradução com "PT:".
+func translateCSV(t *testing.T, x *Extractor, in string) [][]string {
+	t.Helper()
+	segs, err := x.Extract("game_messages.csv", []byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range segs {
+		segs[i] = s.WithTarget("PT:" + s.Source())
+	}
+	out, err := x.Inject("game_messages.csv", []byte(in), segs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := parseCSV(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+func TestSourceIsNeverAnotherLanguage(t *testing.T) {
+	const (
+		japaneseOriginal = "Original,jp,en\n剣の話,,Sword tale\n薬の話,,\n盾の話,,Shield tale\n"
+		keysOnly         = "Original,jp,en\n\\T[text_1],,Sword tale\n\\T[text_2],,Potion tale\n"
+		mostlyKeys       = "Original,jp,en\n\\T[text_1],,Sword tale\n\\T[text_2],,Potion tale\n剣の話,,Sword\n"
+		sparseJapanese   = "Original,jp,en\n\\T[a],剣の話,A\n\\T[b],,B\n\\T[c],,C\n\\T[d],,D\n\\T[e],,E\n"
+	)
+	cases := []struct {
+		name, csv, src, tgt string
+		want                string // "" = recusa
+	}{
+		{"coluna vazia usa Original", japaneseOriginal, "ja", "en", "Original"},
+		{"Original em outra escrita não serve", japaneseOriginal, "ko", "pt", ""},
+		{"Original com kana não é chinês", japaneseOriginal, "zh", "pt", ""},
+		{"Original japonês não é espanhol", japaneseOriginal, "es", "pt", ""},
+		{"Original só com chaves não serve", keysOnly, "ja", "pt", ""},
+		{"Original quase só com chaves não serve", mostlyKeys, "ja", "pt", ""},
+		{"destino não é origem", keysOnly, "en", "en", ""},
+		{"automático não usa o destino", japaneseOriginal, "auto", "en", "Original"},
+		{"automático sem outra coluna", keysOnly, "auto", "en", ""},
+		{"coluna incompleta do idioma pedido", sparseJapanese, "ja", "pt", "jp"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"), tc.csv)
+			if !ok {
+				t.Fatal("Detect falhou")
+			}
+			plan, err := info.NewPlan(tc.src, tc.tgt)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("deveria recusar, mas traduziria de %q", plan.SourceSymbol)
+				}
+				return
+			}
+			if err != nil || plan.SourceSymbol != tc.want {
+				t.Fatalf("NewPlan = (%+v, %v), want origem %q", plan, err, tc.want)
+			}
+		})
+	}
+}
+
+// Uma coluna do idioma pedido com menos da metade dos textos perde para a coluna
+// "Original", que tem todos.
+func TestOriginalBeatsAnIncompleteColumn(t *testing.T) {
+	info, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"),
+		"Original,jp,en\n剣の話,剣の話,A\n薬の話,薬の話,B\n盾の話,,C\n弓の話,,D\n槍の話,,E\n斧の話,,F\n")
+	if !ok {
+		t.Fatal("Detect falhou")
+	}
+	plan, err := info.NewPlan("ja", "pt")
+	if err != nil || plan.SourceSymbol != "Original" {
+		t.Fatalf("NewPlan = (%+v, %v), want Original", plan, err)
+	}
+}
+
+func TestTranslatingFromOriginalKeepsHumanTextAndKeys(t *testing.T) {
+	x := &Extractor{SourceSymbol: "Original", Target: LanguageEntry{Symbol: "en"}}
+	records := translateCSV(t, x, "Original,jp,en\n剣の話,,Sword tale\n薬の話,,\n\\T[text_1],,\n")
+	for i, want := range []string{"Sword tale", "PT:薬の話", ""} {
+		if got := records[i+1][2]; got != want {
+			t.Errorf("linha %d en = %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+func TestExistingTargetCellsAreKept(t *testing.T) {
+	x := &Extractor{SourceSymbol: "en", Target: LanguageEntry{Symbol: "pt"}}
+	records := translateCSV(t, x, "Original,en,pt\n\\T[1],Sword,Espada humana\n\\T[2],Potion,\n")
+	if got := records[1][2]; got != "Espada humana" {
+		t.Errorf("tradução humana substituída por %q", got)
+	}
+	if got := records[2][2]; got != "PT:Potion" {
+		t.Errorf("célula vazia = %q, want PT:Potion", got)
+	}
+}
+
+func TestTargetRespectsRegionalVariants(t *testing.T) {
+	cases := []struct {
+		registered []string
+		tgt, want  string
+	}{
+		{[]string{"en", "pt-PT"}, "pt-BR", "pt"},
+		{[]string{"en", "pt-PT"}, "pt", "pt"},
+		{[]string{"en", "pt-PT", "pt"}, "pt-BR", "pt"},
+		{[]string{"en", "pt-BR"}, "pt", "pt-BR"},
+		{[]string{"en", "ptbr"}, "pt-BR", "ptbr"},
+		{[]string{"en", "tw", "cn"}, "zh", "cn"},
+		{[]string{"en", "tw"}, "zh-CN", "cn"},
+		{[]string{"en", "cn", "tw"}, "zh-TW", "tw"},
+		{[]string{"en", "ja"}, "jp", "ja"},
+		{[]string{"en", "pt-BR", "pt"}, "pt", "pt"},
+	}
+	for _, tc := range cases {
+		info := &Info{}
+		for _, sym := range tc.registered {
+			info.Languages = append(info.Languages, LanguageEntry{Symbol: sym})
+		}
+		if got := info.resolveTarget(tc.tgt).Symbol; got != tc.want {
+			t.Errorf("registrados %q, destino %q: %q, want %q", tc.registered, tc.tgt, got, tc.want)
+		}
+	}
+}
+
+func TestPictureAndMovieNamesAreNotTranslated(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "js/plugins.js", pluginsWith(t, "en", "jp", "en"))
+	writeFile(t, root, "data/Map001.json", `{"events":[null,{"pages":[{"list":[
+		{"code":231,"indent":0,"parameters":[1,"title_jp",0,0]},
+		{"code":261,"indent":0,"parameters":["Opening Scene"]},
+		{"code":101,"indent":0,"parameters":["Face One",0,0,2]}]}]}]}`)
+	writeFile(t, root, "game_messages.csv",
+		"Original,jp,en\ntitle_jp,title_jp,title_en\nOpening Scene,Opening Scene,Opening Scene\nFace One,Face One,Face One\n")
+	info, ok := Detect(root, filepath.Join(root, "data"))
+	if !ok {
+		t.Fatal("Detect falhou")
+	}
+	plan, err := info.NewPlan("en", "pt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &Extractor{SourceSymbol: plan.SourceSymbol, Target: plan.Target, Assets: plan.Assets}
+	raw, err := os.ReadFile(filepath.Join(root, "game_messages.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := translateCSV(t, x, string(raw))
+	for i, want := range []string{"title_en", "Opening Scene", "PT:Face One"} {
+		if got := records[i+1][3]; got != want {
+			t.Errorf("%s pt = %q, want %q", records[i+1][0], got, want)
+		}
+	}
+}
+
+func TestBracketedTextIsTranslated(t *testing.T) {
+	x := &Extractor{SourceSymbol: "en", Target: LanguageEntry{Symbol: "pt"}}
+	records := translateCSV(t, x,
+		"Original,jp,en\n[拾う],[拾う],[Pick up]\n[はい]それとも[いいえ],x,[Yes] or [No]\n[Actors],jp_8235,en_8235\n")
+	for i, want := range []string{"PT:[Pick up]", "PT:[Yes] or [No]", ""} {
+		if got := records[i+1][3]; got != want {
+			t.Errorf("%s pt = %q, want %q", records[i+1][0], got, want)
+		}
+	}
+}
+
+func TestDelimiterComesFromTheHeader(t *testing.T) {
+	for name, table := range map[string]string{
+		"ponto e vírgula com vírgulas no texto": "Original;jp;en\n剣;剣;One, two, three, four, five\n盾;盾;A, b, c, d, e, f, g\n",
+		"vírgula com barras no texto":           "Original,jp,en\n剣,剣,a|b|c|d|e|f|g\n盾,盾,a|b|c|d|e|f|g\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			info, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"), table)
+			if !ok || info.Counts["en"] != 2 {
+				t.Fatalf("tabela não reconhecida: %+v", info)
+			}
+		})
+	}
+}
+
+func TestRowsLongerThanTheHeaderKeepTheirCells(t *testing.T) {
+	x := &Extractor{SourceSymbol: "en", Target: LanguageEntry{Symbol: "pt"}}
+	records := translateCSV(t, x, "Original,en\nA,Bee,EXTRA,EXTRA2\nC,Dee\n")
+	if got := strings.Join(records[1], ","); got != "A,Bee,PT:Bee,EXTRA,EXTRA2" {
+		t.Errorf("linha longa = %q", got)
+	}
+	if got := strings.Join(records[2], ","); got != "C,Dee,PT:Dee" {
+		t.Errorf("linha comum = %q", got)
+	}
+}
+
+func TestRegisterLanguageSkipsAnUnusableCopy(t *testing.T) {
+	usable := pluginsWith(t, "en", "jp", "en")
+	broken := `{"name":"Hendrix_Localization","status":true,"parameters":{"Languages":""}}`
+	entry := LanguageEntry{Name: "Português (BR)", Symbol: "pt", FontSize: "26"}
+
+	out, changed, err := RegisterLanguage([]byte(strings.Replace(usable, "[{", "["+broken+",{", 1)), pluginBaseName, entry)
+	if err != nil || !changed {
+		t.Fatalf("RegisterLanguage = (%v, %v)", changed, err)
+	}
+	if _, langs, _, ok := parseHendrixPlugin(out); !ok || len(langs) != 3 || langs[2].Symbol != "pt" {
+		t.Fatalf("idioma não registrado na cópia em uso: %+v", langs)
+	}
+
+	if _, _, err := RegisterLanguage([]byte("var $plugins = ["+broken+"];"), pluginBaseName, entry); err == nil {
+		t.Error("sem cópia utilizável, deveria devolver erro")
+	}
+}
+
+func TestDetectIgnoresAnAlmostEmptyTable(t *testing.T) {
+	if _, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"), "Original,jp,en\nA,,Only\nB,,\n"); ok {
+		t.Error("tabela com uma só tradução não deveria ser reconhecida")
 	}
 }

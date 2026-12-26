@@ -18,12 +18,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	csvx "github.com/BGLuis/slime-rpg/pkg/extractor/csv"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/jsonedit"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/langcode"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
@@ -32,16 +35,16 @@ import (
 const (
 	pluginBaseName = "Hendrix_Localization"
 	csvFileName    = "game_messages.csv"
+	originalHeader = "Original"
 )
 
 var (
-	rxSectionHeader   = regexp.MustCompile(`^\s*\[[^\]]+\]\s*$`)
-	rxAssetFile       = regexp.MustCompile(`(?i)^[^\r\n]+\.(?:png|jpe?g|webp|gif|bmp|ogg|m4a|wav|mp3|mp4|webm|json|js|otf|ttf|woff2?|atlas|skel)$`)
-	rxBraceVar        = regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`)
-	rxDollarVar       = regexp.MustCompile(`\$\d+`)
-	rxPercentPos      = regexp.MustCompile(`%\d+`)
-	rxPrintfSpec      = regexp.MustCompile(`%[0-9]*\.?[0-9]*[sdfoxX]`)
-	rxPlaceholderCell = regexp.MustCompile(`(?i)^[a-z]{2,5}_\d+$`)
+	rxAssetFile  = regexp.MustCompile(`(?i)^[^\r\n]+\.(?:png|jpe?g|webp|gif|bmp|ogg|m4a|wav|mp3|mp4|webm|json|js|otf|ttf|woff2?|atlas|skel)$`)
+	rxBraceVar   = regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`)
+	rxDollarVar  = regexp.MustCompile(`\$\d+`)
+	rxPercentPos = regexp.MustCompile(`%\d+`)
+	rxPrintfSpec = regexp.MustCompile(`%[0-9]*\.?[0-9]*[sdfoxX]`)
+	rxDigits     = regexp.MustCompile(`^\d+$`)
 
 	errPluginsArrayNotFound = errors.New("hendrix: $plugins array not found in plugins.js")
 )
@@ -65,6 +68,9 @@ type Info struct {
 	Languages   []LanguageEntry // idiomas já registrados em plugins.js
 	Counts      map[string]int  // symbol -> células não vazias no CSV
 	RefSymbol   string          // símbolo com maior número de entradas populadas
+	DataDir     string          // pasta dos data/*.json
+
+	originalText string // textos da coluna "Original"; vazio quando ela só guarda chaves \T[...]
 }
 
 // Plan agrupa a configuração resolvida para um par (srcLang, tgtLang).
@@ -72,6 +78,7 @@ type Plan struct {
 	Info         *Info
 	SourceSymbol string
 	Target       LanguageEntry
+	Assets       map[string]bool // nomes de imagens e filmes usados pelos eventos
 }
 
 // Detect verifica se o jogo MV/MZ tem o plugin Hendrix_Localization ativo em
@@ -104,7 +111,7 @@ func Detect(root, dataDir string) (*Info, bool) {
 	}
 
 	header := records[0]
-	origIdx := indexOfHeader(header, "Original")
+	origIdx := indexOfHeader(header, originalHeader)
 	if origIdx < 0 {
 		return nil, false
 	}
@@ -155,70 +162,112 @@ func Detect(root, dataDir string) (*Info, bool) {
 		Languages:   langs,
 		Counts:      counts,
 		RefSymbol:   refSymbol,
+		DataDir:     dataDir,
+
+		originalText: originalText(records, origIdx),
 	}, true
 }
 
+// originalText junta os textos da coluna "Original", ou devolve "" quando a maioria
+// das linhas guarda ali só a chave (\T[...]) ou outro valor técnico.
+func originalText(records [][]string, origIdx int) string {
+	var text strings.Builder
+	total, prose := 0, 0
+	for _, row := range records[1:] {
+		if origIdx >= len(row) || strings.TrimSpace(row[origIdx]) == "" || isSectionRow(records[0], row, origIdx) {
+			continue
+		}
+		total++
+		if !isNonTranslatableValue(row[origIdx]) {
+			prose++
+			text.WriteString(rpgtext.StripNestedControlCodes(row[origIdx]))
+		}
+	}
+	if 2*prose <= total {
+		return ""
+	}
+	return text.String()
+}
+
 // NewPlan resolve a coluna-fonte e a entrada de idioma alvo para o par (srcLang, tgtLang).
-func (info *Info) NewPlan(srcLang, tgtLang string) *Plan {
+// Falha quando a tabela não tem texto no idioma de origem fora da coluna de destino:
+// traduzir de outro idioma sem avisar entregaria ao provedor um texto rotulado errado.
+func (info *Info) NewPlan(srcLang, tgtLang string) (*Plan, error) {
 	target := info.resolveTarget(tgtLang)
-	source := info.resolveSource(srcLang)
+	source, ok := info.resolveSource(srcLang, target.Symbol)
+	if !ok {
+		symbols := make([]string, 0, len(info.Counts))
+		for sym := range info.Counts {
+			symbols = append(symbols, sym)
+		}
+		sort.Strings(symbols)
+		return nil, i18n.NewError("err_hendrix_no_source", srcLang, strings.Join(symbols, ", "))
+	}
 	return &Plan{
 		Info:         info,
 		SourceSymbol: source,
 		Target:       target,
-	}
+		Assets:       commandAssets(info.DataDir),
+	}, nil
 }
 
-func (info *Info) resolveSource(srcLang string) string {
-	if sym, ok := info.matchPopulatedSymbol(srcLang); ok {
-		return sym
-	}
-	if info.DefaultLang != "" && info.Counts[info.DefaultLang] > 1 {
-		return info.DefaultLang
-	}
-	return info.RefSymbol
-}
-
-func (info *Info) matchPopulatedSymbol(lang string) (string, bool) {
-	norm := strings.TrimSpace(lang)
-	if norm == "" || strings.EqualFold(norm, "auto") {
-		return "", false
-	}
-	minEntries := info.Counts[info.RefSymbol] / 2
-	if minEntries < 2 {
-		minEntries = 2
-	}
-
-	// 1. Match exato pelo símbolo (ex.: "en", "tw", "cn", "jp", "kr").
+func (info *Info) resolveSource(srcLang, targetSym string) (string, bool) {
+	counts := make(map[string]int, len(info.Counts))
+	fullest := ""
 	for sym, n := range info.Counts {
-		if n >= minEntries && strings.EqualFold(sym, norm) {
+		if strings.EqualFold(sym, targetSym) {
+			continue
+		}
+		counts[sym] = n
+		if fullest == "" || n > counts[fullest] || (n == counts[fullest] && sym < fullest) {
+			fullest = sym
+		}
+	}
+
+	lang := strings.TrimSpace(srcLang)
+	if lang == "" || strings.EqualFold(lang, "auto") {
+		if counts[info.DefaultLang] > 1 {
+			return info.DefaultLang, true
+		}
+		if fullest != "" {
+			return fullest, true
+		}
+		return originalHeader, info.originalText != ""
+	}
+
+	if sym, ok := matchSymbol(counts, lang, max(counts[fullest]/2, 2)); ok {
+		return sym, true
+	}
+	if info.originalText != "" && scriptFits(lang, info.originalText) {
+		return originalHeader, true
+	}
+	return matchSymbol(counts, lang, 1)
+}
+
+// matchSymbol procura a coluna do idioma lang entre as que têm ao menos minEntries células.
+func matchSymbol(counts map[string]int, lang string, minEntries int) (string, bool) {
+	// 1. Match exato pelo símbolo (ex.: "en", "tw", "cn", "jp", "kr").
+	for sym, n := range counts {
+		if n >= minEntries && strings.EqualFold(sym, lang) {
 			return sym, true
 		}
 	}
 
 	// 2. Match via código de idioma normalizado (ex.: "ja" -> "jp", "ko" -> "kr",
 	// "zh-CN" -> "cn", "zh-TW" -> "tw", "en-US" -> "en").
-	want := canonicalLang(norm)
+	want := canonicalLang(lang)
 	if want == "" {
 		return "", false
 	}
 	var matches []string
-	for sym, n := range info.Counts {
-		if n < minEntries {
-			continue
-		}
-		got := canonicalLang(sym)
-		if got == want {
+	for sym, n := range counts {
+		if n >= minEntries && canonicalLang(sym) == want {
 			matches = append(matches, sym)
 		}
 	}
 	if len(matches) == 0 && !strings.Contains(want, "-") {
-		for sym, n := range info.Counts {
-			if n < minEntries {
-				continue
-			}
-			gotBase, _, _ := strings.Cut(canonicalLang(sym), "-")
-			if gotBase == want {
+		for sym, n := range counts {
+			if gotBase, _, _ := strings.Cut(canonicalLang(sym), "-"); n >= minEntries && gotBase == want {
 				matches = append(matches, sym)
 			}
 		}
@@ -230,10 +279,93 @@ func (info *Info) matchPopulatedSymbol(lang string) (string, bool) {
 	return "", false
 }
 
+// scriptFits indica se a escrita de text é possível para o idioma lang. Só exclui o
+// que a escrita permite excluir: não distingue inglês de espanhol.
+func scriptFits(lang, text string) bool {
+	var kana, han, hangul, letters int
+	for _, r := range text {
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			kana++
+		case unicode.Is(unicode.Han, r):
+			han++
+		case unicode.Is(unicode.Hangul, r):
+			hangul++
+		}
+		if unicode.IsLetter(r) {
+			letters++
+		}
+	}
+	base, _, _ := strings.Cut(canonicalLang(lang), "-")
+	switch base {
+	case "ja":
+		return 2*(kana+han) > letters
+	case "zh":
+		return 2*han > letters && 10*kana < han
+	case "ko":
+		return 2*hangul > letters
+	}
+	return letters > 0 && 2*(kana+han+hangul) <= letters
+}
+
+// commandAssets devolve os nomes usados pelos comandos Mostrar Imagem (231) e
+// Reproduzir Filme (261) em data/*.json. O plugin os extrai para o CSV, mas eles
+// nomeiam arquivos: traduzidos, o jogo procuraria um arquivo que não existe.
+func commandAssets(dataDir string) map[string]bool {
+	assets := make(map[string]bool)
+	var visit func(node any)
+	visit = func(node any) {
+		switch v := node.(type) {
+		case []any:
+			for _, item := range v {
+				visit(item)
+			}
+		case map[string]any:
+			params, _ := v["parameters"].([]any)
+			arg := -1
+			switch v["code"] {
+			case float64(231):
+				arg = 1
+			case float64(261):
+				arg = 0
+			}
+			if arg >= 0 && arg < len(params) {
+				if name, ok := params[arg].(string); ok && strings.TrimSpace(name) != "" {
+					assets[strings.TrimSpace(name)] = true
+				}
+			}
+			for _, item := range v {
+				visit(item)
+			}
+		}
+	}
+
+	entries, _ := os.ReadDir(dataDir)
+	for _, entry := range entries {
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dataDir, entry.Name()))
+		if err != nil || !(bytes.Contains(raw, []byte("231")) || bytes.Contains(raw, []byte("261"))) {
+			continue
+		}
+		var doc any
+		if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xEF\xBB\xBF")), &doc) == nil {
+			visit(doc)
+		}
+	}
+	return assets
+}
+
 func (info *Info) resolveTarget(tgtLang string) LanguageEntry {
 	spec := TargetSpec(tgtLang, info.defaultFontSize())
 	for _, existing := range info.Languages {
-		if strings.EqualFold(existing.Symbol, spec.Symbol) || sameCanonicalTarget(existing.Symbol, tgtLang) {
+		if strings.EqualFold(existing.Symbol, strings.TrimSpace(tgtLang)) {
+			return existing
+		}
+	}
+	for _, existing := range info.Languages {
+		if strings.EqualFold(TargetSpec(existing.Symbol, "").Symbol, spec.Symbol) {
 			return existing
 		}
 	}
@@ -278,11 +410,15 @@ func TargetSpec(tgtLang, fontSize string) LanguageEntry {
 		return LanguageEntry{Name: "日本語", Symbol: "jp", Font: "", FontSize: fontSize}
 	case "ko", "kr", "ko-kr":
 		return LanguageEntry{Name: "한국어", Symbol: "kr", Font: "", FontSize: fontSize}
-	case "zh", "cn", "zh-cn":
+	case "zh", "cn", "zh-cn", "zh-hans":
 		return LanguageEntry{Name: "简体中文", Symbol: "cn", Font: "", FontSize: fontSize}
-	case "tw", "zh-tw":
+	case "tw", "zh-tw", "zh-hant", "tchinese":
 		return LanguageEntry{Name: "繁體中文", Symbol: "tw", Font: "", FontSize: fontSize}
 	default:
+		// Nomes por extenso ("english", "ptbr"); com região explícita, a variante é própria.
+		if known := langcode.Normalize(norm); known != "" && known != norm && !strings.Contains(norm, "-") {
+			return TargetSpec(known, fontSize)
+		}
 		code := strings.ReplaceAll(strings.TrimSpace(tgtLang), "_", "-")
 		return LanguageEntry{Name: code, Symbol: code, Font: "", FontSize: fontSize}
 	}
@@ -291,9 +427,9 @@ func TargetSpec(tgtLang, fontSize string) LanguageEntry {
 // CloneLocalizedImages copia para processDir imagens que levam o símbolo do
 // idioma na pasta ou no nome (ex.: img/pictures/maps/en/... -> .../pt/...,
 // title_en.png -> title_pt.png), evitando 404 ou fallback para CJK em plugins
-// que resolvem assets por ConfigManager.language. Nunca sobrescreve arquivos
-// que já existem para o idioma alvo.
-func (p *Plan) CloneLocalizedImages(processDir string) error {
+// que resolvem assets por ConfigManager.language. Nunca sobrescreve arquivos que
+// já existem para o idioma alvo, no jogo ou em outputDir, onde a tradução é gravada.
+func (p *Plan) CloneLocalizedImages(processDir, outputDir string) error {
 	info := p.Info
 	imgRoot := filepath.Join(info.WebRoot, "img")
 	if st, err := os.Stat(imgRoot); err != nil || !st.IsDir() {
@@ -330,6 +466,9 @@ func (p *Plan) CloneLocalizedImages(processDir string) error {
 				continue
 			}
 			if _, err := os.Stat(filepath.Join(info.Root, filepath.FromSlash(destRel))); err == nil {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(outputDir, filepath.FromSlash(destRel))); err == nil {
 				continue
 			}
 			if prev, exists := chosen[destRel]; !exists || prio < prev.priority {
@@ -425,6 +564,7 @@ func RegisterLanguage(pluginsJS []byte, pluginName string, entry LanguageEntry) 
 		return nil, false, fmt.Errorf("hendrix: failed to parse plugins.js: %w", err)
 	}
 
+	var unusable error
 	for idx, p := range plugins {
 		name, _ := p["name"].(string)
 		if p["status"] != true {
@@ -437,18 +577,13 @@ func RegisterLanguage(pluginsJS []byte, pluginName string, entry LanguageEntry) 
 			continue
 		}
 		params, _ := p["parameters"].(map[string]any)
-		rawLangs, _ := params["Languages"].(string)
-		if rawLangs == "" {
-			return nil, false, fmt.Errorf("hendrix: plugin %s has empty Languages parameter", name)
+		rawItems, langs := parseLanguages(params)
+		if len(langs) == 0 {
+			unusable = fmt.Errorf("hendrix: plugin %s has no usable Languages parameter", name)
+			continue
 		}
-
-		var rawItems []string
-		if err := json.Unmarshal([]byte(rawLangs), &rawItems); err != nil {
-			return nil, false, fmt.Errorf("hendrix: failed to parse Languages array: %w", err)
-		}
-		for _, item := range rawItems {
-			var existing LanguageEntry
-			if json.Unmarshal([]byte(item), &existing) == nil && strings.EqualFold(existing.Symbol, entry.Symbol) {
+		for _, existing := range langs {
+			if strings.EqualFold(existing.Symbol, entry.Symbol) {
 				return pluginsJS, false, nil
 			}
 		}
@@ -476,6 +611,9 @@ func RegisterLanguage(pluginsJS []byte, pluginName string, entry LanguageEntry) 
 		out = append(out, pluginsJS[end:]...)
 		return out, true, nil
 	}
+	if unusable != nil {
+		return nil, false, unusable
+	}
 	return pluginsJS, false, nil
 }
 
@@ -486,6 +624,7 @@ type Extractor struct {
 	PluginName   string
 	SourceSymbol string
 	Target       LanguageEntry
+	Assets       map[string]bool
 }
 
 // CanHandle indica se rel é o game_messages.csv ou o js/plugins.js deste plano.
@@ -513,7 +652,7 @@ func (e *Extractor) Extract(rel string, data []byte) ([]*model.Segment, error) {
 	}
 
 	header := records[0]
-	origIdx := indexOfHeader(header, "Original")
+	origIdx := indexOfHeader(header, originalHeader)
 	srcIdx := indexOfHeader(header, e.SourceSymbol)
 	if origIdx < 0 || srcIdx < 0 {
 		return nil, fmt.Errorf("hendrix: columns Original/%s not found in %s", e.SourceSymbol, rel)
@@ -532,14 +671,14 @@ func (e *Extractor) Extract(rel string, data []byte) ([]*model.Segment, error) {
 		if strings.TrimSpace(orig) == "" || strings.TrimSpace(val) == "" {
 			continue
 		}
-		if isSectionHeader(orig) {
+		if isSectionRow(header, row, origIdx) {
 			continue
 		}
 		// Preserva traduções já presentes na coluna-alvo quando ela é distinta da fonte.
 		if tgtIdx >= 0 && tgtIdx != srcIdx && tgtIdx < len(row) && strings.TrimSpace(row[tgtIdx]) != "" {
 			continue
 		}
-		if isNonTranslatableValue(val) {
+		if e.Assets[strings.TrimSpace(orig)] || isNonTranslatableValue(val) {
 			continue
 		}
 
@@ -576,7 +715,7 @@ func (e *Extractor) Inject(rel string, data []byte, segments []*model.Segment) (
 	}
 
 	header := records[0]
-	origIdx := indexOfHeader(header, "Original")
+	origIdx := indexOfHeader(header, originalHeader)
 	srcIdx := indexOfHeader(header, e.SourceSymbol)
 	if origIdx < 0 || srcIdx < 0 {
 		return data, nil
@@ -609,11 +748,11 @@ func (e *Extractor) Inject(rel string, data []byte, segments []*model.Segment) (
 			if origIdx < len(records[rowIdx]) && srcIdx < len(records[rowIdx]) {
 				orig := records[rowIdx][origIdx]
 				srcVal := records[rowIdx][srcIdx]
-				if strings.TrimSpace(orig) != "" &&
-					!isSectionHeader(orig) &&
-					strings.TrimSpace(srcVal) != "" &&
-					!rxPlaceholderCell.MatchString(strings.TrimSpace(srcVal)) &&
-					isNonTranslatableValue(srcVal) {
+				// Lida da própria "Original", a chave \T[...] apontaria para si mesma.
+				ownKey := srcIdx == origIdx && strings.Contains(orig, `\T[`)
+				if strings.TrimSpace(orig) != "" && !ownKey &&
+					!isSectionRow(header, records[rowIdx], origIdx) &&
+					(e.Assets[strings.TrimSpace(orig)] || isNonTranslatableValue(srcVal)) {
 					records[rowIdx][tgtIdx] = srcVal
 				}
 			}
@@ -641,16 +780,23 @@ func MaskMatchers() []masking.Matcher {
 	return out
 }
 
-func isSectionHeader(orig string) bool {
-	trimmed := strings.TrimSpace(orig)
-	if trimmed == "" {
+// isSectionRow reconhece os títulos que o plugin grava entre os textos, como
+// "[Actors]" com "en_8235" na coluna en. Só os colchetes não bastam: há falas e
+// opções escritas entre colchetes.
+func isSectionRow(header, row []string, origIdx int) bool {
+	orig := strings.TrimSpace(row[origIdx])
+	if !strings.HasPrefix(orig, "[") || !strings.HasSuffix(orig, "]") {
 		return false
 	}
-	if rxSectionHeader.MatchString(trimmed) {
-		return true
+	for i, cell := range row {
+		if i >= len(header) || header[i] == "" {
+			continue
+		}
+		if number, ok := strings.CutPrefix(strings.TrimSpace(cell), header[i]+"_"); ok && rxDigits.MatchString(number) {
+			return true
+		}
 	}
-	// Alguns cabeçalhos do Hendrix têm quebra de linha interna, ex.: "[GARBAGE AND \nCUSTOM LINES]".
-	return strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")
+	return false
 }
 
 func isNonTranslatableValue(val string) bool {
@@ -682,18 +828,33 @@ func parseCSV(data []byte) ([][]string, csvMeta, error) {
 	if len(bytes.TrimSpace(clean)) == 0 {
 		return nil, csvMeta{}, errors.New("empty csv")
 	}
-	delim := csvx.SniffDelimiter(clean)
+	delim := sniffDelimiter(clean)
 
-	r := csv.NewReader(bytes.NewReader(clean))
-	r.Comma = delim
-	r.LazyQuotes = true
-	r.FieldsPerRecord = -1
-
-	records, err := r.ReadAll()
+	records, err := newCSVReader(clean, delim).ReadAll()
 	if err != nil {
 		return nil, csvMeta{}, err
 	}
 	return records, csvMeta{hasBOM: hasBOM, lineTerminator: lineTerm, delimiter: delim}, nil
+}
+
+func newCSVReader(data []byte, delim rune) *csv.Reader {
+	r := csv.NewReader(bytes.NewReader(data))
+	r.Comma = delim
+	r.LazyQuotes = true
+	r.FieldsPerRecord = -1
+	return r
+}
+
+// sniffDelimiter escolhe o delimitador que separa a coluna "Original" no cabeçalho.
+// Contar caracteres nas primeiras linhas confundiria a pontuação dos diálogos com ele.
+func sniffDelimiter(data []byte) rune {
+	for _, delim := range []rune{',', ';', '\t', '|'} {
+		header, err := newCSVReader(data, delim).Read()
+		if err == nil && indexOfHeader(header, originalHeader) >= 0 {
+			return delim
+		}
+	}
+	return ','
 }
 
 // writeCSV grava registros em RFC 4180 preservando \n dentro das células sem
@@ -736,16 +897,18 @@ func ensureColumn(records [][]string, header string) int {
 	if idx := indexOfHeader(records[0], header); idx >= 0 {
 		return idx
 	}
+	// Inserida logo após o cabeçalho: numa linha mais longa que ele, acrescentar no fim
+	// desalinharia a coluna e gravar na posição apagaria a célula excedente.
 	width := len(records[0])
 	for i := range records {
 		for len(records[i]) < width {
 			records[i] = append(records[i], "")
 		}
+		cell := ""
 		if i == 0 {
-			records[i] = append(records[i], header)
-		} else {
-			records[i] = append(records[i], "")
+			cell = header
 		}
+		records[i] = slices.Insert(records[i], width, cell)
 	}
 	return width
 }
@@ -817,21 +980,7 @@ func parseHendrixPlugin(data []byte) (pluginName string, langs []LanguageEntry, 
 			continue
 		}
 		params, _ := p["parameters"].(map[string]any)
-		rawLangs, _ := params["Languages"].(string)
-		if rawLangs == "" {
-			continue
-		}
-		var rawItems []string
-		if err := json.Unmarshal([]byte(rawLangs), &rawItems); err != nil || len(rawItems) == 0 {
-			continue
-		}
-		var parsed []LanguageEntry
-		for _, item := range rawItems {
-			var entry LanguageEntry
-			if json.Unmarshal([]byte(item), &entry) == nil && entry.Symbol != "" && !strings.ContainsAny(entry.Symbol, `/\`) {
-				parsed = append(parsed, entry)
-			}
-		}
+		_, parsed := parseLanguages(params)
 		if len(parsed) == 0 {
 			continue
 		}
@@ -839,6 +988,22 @@ func parseHendrixPlugin(data []byte) (pluginName string, langs []LanguageEntry, 
 		return name, parsed, strings.TrimSpace(def), true
 	}
 	return "", nil, "", false
+}
+
+// parseLanguages lê o parâmetro "Languages": os itens como estão no arquivo e os
+// idiomas válidos entre eles.
+func parseLanguages(params map[string]any) (rawItems []string, langs []LanguageEntry) {
+	raw, _ := params["Languages"].(string)
+	if json.Unmarshal([]byte(raw), &rawItems) != nil {
+		return nil, nil
+	}
+	for _, item := range rawItems {
+		var entry LanguageEntry
+		if json.Unmarshal([]byte(item), &entry) == nil && entry.Symbol != "" && !strings.ContainsAny(entry.Symbol, `/\`) {
+			langs = append(langs, entry)
+		}
+	}
+	return rawItems, langs
 }
 
 func marshalCompactNoEscape(v any) ([]byte, error) {
@@ -861,7 +1026,7 @@ func canonicalLang(code string) string {
 		return "ko"
 	case "cn", "zh-cn", "zh-hans":
 		return "zh-cn"
-	case "tw", "zh-tw", "zh-hant":
+	case "tw", "zh-tw", "zh-hant", "tchinese":
 		return "zh-tw"
 	case "zh":
 		return "zh"
@@ -870,26 +1035,6 @@ func canonicalLang(code string) string {
 		return n
 	}
 	return norm
-}
-
-func sameCanonicalTarget(existingSym, tgtLang string) bool {
-	if strings.TrimSpace(tgtLang) == "" {
-		return false
-	}
-	a := canonicalLang(existingSym)
-	b := canonicalLang(tgtLang)
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	if strings.Contains(a, "-") && strings.Contains(b, "-") {
-		return a == b
-	}
-	baseA, _, _ := strings.Cut(a, "-")
-	baseB, _, _ := strings.Cut(b, "-")
-	return baseA == baseB
 }
 
 func isCJKLang(code string) bool {

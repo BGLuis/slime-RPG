@@ -108,6 +108,7 @@ EXAMPLES:
 	"err_unknown_extractor":  "unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv or json)",
 	"err_no_antoolkit":       "%v: there is no Assembly-CSharp.dll with ANToolkit.Localization",
 	"err_no_unityloc":        "%v: there are no Unity.Localization StringTable bundles",
+	"err_hendrix_no_source":  "game_messages.csv has no text in %q outside the target column; choose another source language (columns with text: %s)",
 	"err_no_godot_pck":       "%v: there is no Godot .pck next to the executable",
 	"err_unknown_option":     "unknown extractor option %q (known: %s)",
 	"err_option_bool":        "invalid value in %s: %q (use true or false)",
