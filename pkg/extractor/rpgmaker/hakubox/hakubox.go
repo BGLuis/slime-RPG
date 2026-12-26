@@ -285,7 +285,7 @@ func (info *Info) matchPopulatedFile(lang string) (string, bool) {
 // no nome ou pasta (ex.: title_en-US.png_ -> title_pt-BR.png_), para que o
 // método getPath() de Hakubox_Translate.js não produza 404 no novo idioma.
 // Nunca sobrescreve arquivos que já existem para o idioma alvo.
-func (p *Plan) CloneLocalizedImages(processDir string) error {
+func (p *Plan) CloneLocalizedImages(processDir, outputDir string) error {
 	info := p.Info
 	imgRoot := filepath.Join(info.WebRoot, "img")
 	if st, err := os.Stat(imgRoot); err != nil || !st.IsDir() {
@@ -324,6 +324,9 @@ func (p *Plan) CloneLocalizedImages(processDir string) error {
 			}
 			// Se já existe imagem específica para o idioma alvo no jogo, não sobrescreve.
 			if _, err := os.Stat(filepath.Join(info.Root, filepath.FromSlash(destRel))); err == nil {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(outputDir, filepath.FromSlash(destRel))); err == nil {
 				continue
 			}
 			if prev, exists := chosen[destRel]; !exists || prio < prev.priority {

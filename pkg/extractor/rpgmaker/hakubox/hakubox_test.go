@@ -217,8 +217,10 @@ func TestCloneLocalizedImages(t *testing.T) {
 		t.Fatal("Detect falhou")
 	}
 	plan := info.NewPlan("zh-CN", "pt")
-	processDir := t.TempDir()
-	if err := plan.CloneLocalizedImages(processDir); err != nil {
+	processDir, outputDir := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(root, "img/pictures/status/noon_en-US.png_"), "EN_NOON")
+	writeFile(t, filepath.Join(outputDir, "img/pictures/status/noon_pt-BR.png_"), "CUSTOM_PT_NOON")
+	if err := plan.CloneLocalizedImages(processDir, outputDir); err != nil {
 		t.Fatalf("CloneLocalizedImages falhou: %v", err)
 	}
 
@@ -237,6 +239,9 @@ func TestCloneLocalizedImages(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(processDir, "img/pictures/status/night_pt-BR.png_")); !os.IsNotExist(err) {
 		t.Error("night_pt-BR.png_ já existia no jogo e não deveria ter sido copiado para processDir")
+	}
+	if _, err := os.Stat(filepath.Join(processDir, "img/pictures/status/noon_pt-BR.png_")); !os.IsNotExist(err) {
+		t.Error("noon_pt-BR.png_ foi trocada na pasta de saída e não deveria ser copiada por cima")
 	}
 }
 

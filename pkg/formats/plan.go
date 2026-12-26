@@ -11,6 +11,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/detector"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/hakubox"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/hendrix"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
@@ -27,6 +28,7 @@ type Plan struct {
 	dataRel string
 	godot   *godot.Game
 	hakubox *hakubox.Plan
+	hendrix *hendrix.Plan
 
 	containers []string
 }
@@ -90,7 +92,10 @@ func (p *Plan) Rebuild(processDir, outputDir string) error {
 		}
 	}
 	if p.hakubox != nil {
-		return p.hakubox.CloneLocalizedImages(processDir)
+		return p.hakubox.CloneLocalizedImages(processDir, outputDir)
+	}
+	if p.hendrix != nil {
+		return p.hendrix.CloneLocalizedImages(processDir, outputDir)
 	}
 	return nil
 }
@@ -178,6 +183,12 @@ func ForJob(det *detector.DetectionResult, opts map[string]string, srcLang, tgtL
 	if det.Engine == detector.EngineRPGMakerMV || det.Engine == detector.EngineRPGMakerMZ {
 		if hkInfo, ok := hakubox.Detect(plan.Root, det.DataDir); ok {
 			plan.addHakubox(hkInfo, srcLang, tgtLang)
+			return plan, nil
+		}
+		if hxInfo, ok := hendrix.Detect(plan.Root, det.DataDir); ok {
+			if err := plan.addHendrix(hxInfo, srcLang, tgtLang); err != nil {
+				return nil, err
+			}
 			return plan, nil
 		}
 	}
@@ -293,6 +304,31 @@ func (p *Plan) addHakubox(info *hakubox.Info, srcLang, tgtLang string) {
 		{Rel: info.PluginsRel, Format: hkFmt},
 	}
 	slices.SortFunc(p.Files, func(a, b File) int { return strings.Compare(a.Rel, b.Rel) })
+}
+
+func (p *Plan) addHendrix(info *hendrix.Info, srcLang, tgtLang string) error {
+	hxPlan, err := info.NewPlan(srcLang, tgtLang)
+	if err != nil {
+		return err
+	}
+	hxFmt := hendrixFormat{
+		x: &hendrix.Extractor{
+			CSVRel:       info.CSVRel,
+			PluginsRel:   info.PluginsRel,
+			PluginName:   info.PluginName,
+			SourceSymbol: hxPlan.SourceSymbol,
+			Target:       hxPlan.Target,
+			Assets:       info.Assets,
+		},
+	}
+	p.Format = hxFmt
+	p.hendrix = hxPlan
+	p.Files = []File{
+		{Rel: info.CSVRel, Format: hxFmt},
+		{Rel: info.PluginsRel, Format: hxFmt},
+	}
+	slices.SortFunc(p.Files, func(a, b File) int { return strings.Compare(a.Rel, b.Rel) })
+	return nil
 }
 
 // addGodot inclui no plano os JSON e scripts dos pacotes .pck. Eles são lidos de dentro
