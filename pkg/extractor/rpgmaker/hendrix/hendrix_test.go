@@ -361,6 +361,9 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 	const (
 		japaneseOriginal = "Original,jp,en\n剣の話,,Sword tale\n薬の話,,\n盾の話,,Shield tale\n"
 		keysOnly         = "Original,jp,en\n\\T[text_1],,Sword tale\n\\T[text_2],,Potion tale\n"
+		sectionsOnly     = "Original,jp,en\n[A],jp_1,en_1\n[B],jp_2,en_2\n\\T[1],,Sword\n\\T[2],,Potion\n"
+		sectionsAndText  = "Original,jp,en\n[A],jp_1,en_1\n[B],jp_2,en_2\n剣の話,,Sword\n薬の話,,Potion\n"
+		markup           = "Original,jp,en\n<color=#ffcc00>鍵</color>だ{{LINEBREAK}}よ,,Key\n開け{{LINEBREAK}}ない,,No\n"
 		mostlyKeys       = "Original,jp,en\n\\T[text_1],,Sword tale\n\\T[text_2],,Potion tale\n剣の話,,Sword\n"
 		sparseJapanese   = "Original,jp,en\n\\T[a],剣の話,A\n\\T[b],,B\n\\T[c],,C\n\\T[d],,D\n\\T[e],,E\n"
 	)
@@ -378,6 +381,10 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 		{"automático não usa o destino", japaneseOriginal, "auto", "en", "Original"},
 		{"automático sem outra coluna", keysOnly, "auto", "en", ""},
 		{"coluna incompleta do idioma pedido", sparseJapanese, "ja", "pt", "jp"},
+		{"coluna só com títulos de seção não tem texto", sectionsOnly, "ja", "pt", ""},
+		{"títulos de seção não escondem Original", sectionsAndText, "ja", "pt", "Original"},
+		{"marcação não conta como escrita", markup, "ja", "pt", "Original"},
+		{"marcação não faz de japonês espanhol", markup, "es", "pt", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -548,5 +555,92 @@ func TestRegisterLanguageSkipsAnUnusableCopy(t *testing.T) {
 func TestDetectIgnoresAnAlmostEmptyTable(t *testing.T) {
 	if _, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"), "Original,jp,en\nA,,Only\nB,,\n"); ok {
 		t.Error("tabela com uma só tradução não deveria ser reconhecida")
+	}
+}
+
+func TestPictureNamesDoNotHideTheOriginalLanguage(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "js/plugins.js", pluginsWith(t, "en", "jp", "en"))
+	writeFile(t, root, "data/CommonEvents.json", `[{"list":[{"code":231,"parameters":[1,"Actor1_standing_smile_0"]}]}]`)
+	writeFile(t, root, "game_messages.csv", "Original,jp,en\nActor1_standing_smile_0,,x\n剣の話,,Sword\n薬の話,,Potion\n")
+	info, ok := Detect(root, filepath.Join(root, "data"))
+	if !ok {
+		t.Fatal("Detect falhou")
+	}
+	if plan, err := info.NewPlan("ja", "pt"); err != nil || plan.SourceSymbol != "Original" {
+		t.Errorf("ja: (%+v, %v), want Original", plan, err)
+	}
+	if plan, err := info.NewPlan("es", "pt"); err == nil {
+		t.Errorf("es deveria ser recusado, mas usaria %q", plan.SourceSymbol)
+	}
+}
+
+// O detector sugere "zh-CN" para um jogo chinês, seja qual for o nome da coluna.
+func TestChineseColumnNames(t *testing.T) {
+	for _, tc := range []struct{ symbol, src, want string }{
+		{"zh", "zh-CN", "zh"},
+		{"schinese", "zh-CN", "schinese"},
+		{"chs", "zh-CN", "chs"},
+		{"cht", "zh-TW", "cht"},
+		{"zh", "zh-TW", ""},
+		{"tw", "zh-CN", ""},
+	} {
+		info, ok := detectGame(t, pluginsWith(t, "en", tc.symbol, "en"),
+			"Original,"+tc.symbol+",en\n\\T[1],剣,Sword\n\\T[2],盾,Shield\n")
+		if !ok {
+			t.Fatal("Detect falhou")
+		}
+		plan, err := info.NewPlan(tc.src, "pt")
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("coluna %s, origem %s: deveria recusar, mas usaria %q", tc.symbol, tc.src, plan.SourceSymbol)
+			}
+			continue
+		}
+		if err != nil || plan.SourceSymbol != tc.want {
+			t.Errorf("coluna %s, origem %s: (%+v, %v), want %q", tc.symbol, tc.src, plan, err, tc.want)
+		}
+	}
+}
+
+// Uma coluna espanhola incompleta ainda é espanhol; "Original" em inglês não é.
+func TestIncompleteLatinColumn(t *testing.T) {
+	const table = "Original,fr,es\nSword,Epee,Espada\nShield,Bouclier,\nPotion,Boisson,\nBow,Arc,\nAxe,Hache,\n"
+	for defaultLang, want := range map[string]string{"fr": "es", "es": "Original"} {
+		info, ok := detectGame(t, pluginsWith(t, defaultLang, "fr", "es"), table)
+		if !ok {
+			t.Fatal("Detect falhou")
+		}
+		if plan, err := info.NewPlan("es", "de"); err != nil || plan.SourceSymbol != want {
+			t.Errorf("padrão %s: (%+v, %v), want %q", defaultLang, plan, err, want)
+		}
+	}
+}
+
+// Traduzir para um idioma não pode mudar a origem escolhida depois para outro.
+func TestAutomaticSourceIgnoresGeneratedColumns(t *testing.T) {
+	for name, tc := range map[string]struct{ table, want string }{
+		"empate fica com a coluna do jogo": {"Original,tw,de\n\\T[1],劍,Schwert\n\\T[2],盾,Schild\n", "tw"},
+		"Original antes de tradução":       {"Original,tw,de\n剣の話,,Schwert\n薬の話,,Trank\n", "Original"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			info, ok := detectGame(t, pluginsWith(t, "", "tw", "de"), tc.table)
+			if !ok {
+				t.Fatal("Detect falhou")
+			}
+			if plan, err := info.NewPlan("auto", "es"); err != nil || plan.SourceSymbol != tc.want {
+				t.Fatalf("NewPlan = (%+v, %v), want %q", plan, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSourceErrorDoesNotSuggestTheTarget(t *testing.T) {
+	info, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"), "Original,jp,en\n\\T[1],,Sword\n\\T[2],,Potion\n")
+	if !ok {
+		t.Fatal("Detect falhou")
+	}
+	if _, err := info.NewPlan("ja", "en"); err == nil || !strings.HasSuffix(err.Error(), ": -)") {
+		t.Errorf("erro = %v, não deveria sugerir a coluna de destino", err)
 	}
 }
