@@ -216,6 +216,51 @@ func TestExtractTranslationReadsBundleWithScriptInBaseFile(t *testing.T) {
 	}
 }
 
+// Os Addressables costumam separar os MonoScripts num bundle próprio, que pode vir depois do que os
+// usa na ordem dos nomes.
+func TestExtractTranslationReadsBundleWithScriptInAnotherBundle(t *testing.T) {
+	const dir = "Game_Data/StreamingAssets/aa/StandaloneWindows64/"
+	dialogue := func(name string) *fstest.MapFile {
+		line := unitytest.Fields{"t1", false, 0, float32(0), float32(0), "Hello from " + name + ".", unitytest.Items{}}
+		return &fstest.MapFile{Mode: 0o644, Data: unitytest.Bundle(unitytest.BundleFile{
+			Path: "CAB-" + name,
+			Data: unitytest.SerializedFile([]string{"archive:/CAB-Scripts/CAB-Scripts"}, unitytest.AssetObject{
+				PathID: 1, ClassID: unitytest.ClassMonoBehaviour,
+				Data: unitytest.Payload(unitytest.PPtr{}, true, unitytest.PPtr{FileID: 1, PathID: 1}, name, "dlg-"+name, false, unitytest.Items{}, unitytest.Items{line}),
+			}),
+		})}
+	}
+	game := unitytest.Game()
+	game[dir+"m_scripts.bundle"] = &fstest.MapFile{Mode: 0o644, Data: unitytest.Bundle(unitytest.BundleFile{
+		Path: "CAB-Scripts",
+		Data: game["Game_Data/globalgamemanagers.assets"].Data, // PathID 1: Asuna.Dialogues.Dialogue
+	})}
+	game[dir+"a_before.bundle"], game[dir+"z_after.bundle"] = dialogue("before"), dialogue("after")
+	root := t.TempDir()
+	if err := os.CopyFS(root, game); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc translationJson
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"before", "after"} {
+		i := slices.IndexFunc(doc.Dialogues, func(d translationJsonDialogue) bool { return d.Guid == "dlg-"+name })
+		if i < 0 {
+			t.Errorf("dlg-%s is missing from Dialogues", name)
+		} else if lines := doc.Dialogues[i].Lines; len(lines) != 1 || lines[0].Text != "Hello from "+name+"." {
+			t.Errorf("dlg-%s: Lines = %+v", name, lines)
+		}
+	}
+	if doc.Info.TranslationCount != 32 {
+		t.Errorf("TranslationCount = %d, want 32: the other texts must stay the same", doc.Info.TranslationCount)
+	}
+}
+
 func checkSyntheticGame(t *testing.T, root string) {
 	t.Helper()
 	dataDir, ok := IsANToolkitGame(root)

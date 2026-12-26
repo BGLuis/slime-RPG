@@ -227,39 +227,47 @@ func ExtractTranslation(dataDir string, langID int) (raw []byte, unreadable []st
 	col.processBaseFiles(baseParsed, baseIndex)
 
 	bundlePaths, _ := filepath.Glob(filepath.Join(dataDir, "StreamingAssets", "aa", "*", "*.bundle"))
+	var waiting []string
 	for _, bp := range bundlePaths {
-		raw, err := os.ReadFile(bp)
-		if err != nil {
+		files, index := readBundle(bp, baseIndex)
+		col.addBundleScripts(files)
+		if col.missesScript(files, index) {
+			waiting = append(waiting, bp)
 			continue
 		}
-		entries, err := ReadUnityFS(raw)
-		if err != nil {
-			continue
-		}
-		var bFiles []*SerializedFile
-		bIndex := make(map[string]*SerializedFile)
-		for _, k := range baseIndex {
-			_ = k
-		}
-		// Copia baseIndex como fallback para PPtr externos vindos de bundles.
-		for k, v := range baseIndex {
-			bIndex[k] = v
-		}
-		for _, ent := range entries {
-			sf, err := ParseSerializedFile(ent.Path, ent.Data)
-			if err != nil {
-				continue
-			}
-			bFiles = append(bFiles, sf)
-			bIndex[strings.ToLower(filepath.Base(ent.Path))] = sf
-		}
-		if len(bFiles) > 0 {
-			col.processBundle(bFiles, bIndex)
-		}
+		col.processBundle(files, index)
+	}
+	// Relidos, e não guardados: todos os bundles de um jogo não cabem na memória.
+	for _, bp := range waiting {
+		col.processBundle(readBundle(bp, baseIndex))
 	}
 
 	raw, err = col.marshal()
 	return raw, col.classesNotRead(), err
+}
+
+// readBundle devolve os SerializedFiles de um bundle e o índice, por nome, deles e dos
+// arquivos base. Um bundle ilegível não tem arquivos.
+func readBundle(path string, baseIndex map[string]*SerializedFile) ([]*SerializedFile, map[string]*SerializedFile) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil
+	}
+	entries, err := ReadUnityFS(raw)
+	if err != nil {
+		return nil, nil
+	}
+	var files []*SerializedFile
+	index := maps.Clone(baseIndex)
+	for _, ent := range entries {
+		sf, err := ParseSerializedFile(ent.Path, ent.Data)
+		if err != nil {
+			continue
+		}
+		files = append(files, sf)
+		index[strings.ToLower(filepath.Base(ent.Path))] = sf
+	}
+	return files, index
 }
 
 func (c *assetCollector) classesNotRead() []string {

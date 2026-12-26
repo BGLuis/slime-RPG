@@ -636,17 +636,22 @@ func ResolvePPtr(from *SerializedFile, p PPtr, filesByBase map[string]*Serialize
 	}
 	target := from
 	if p.FileID > 0 {
-		idx := int(p.FileID) - 1
-		if idx < 0 || idx >= len(from.Externals) {
-			return nil
-		}
-		base := strings.ToLower(filepath.Base(strings.ReplaceAll(from.Externals[idx], "\\", "/")))
-		target = filesByBase[base]
+		target = filesByBase[externalBase(from, p)]
 		if target == nil {
 			return nil
 		}
 	}
 	return target.ObjectByPathID[p.PathID]
+}
+
+// externalBase devolve o nome, em minúsculas, do arquivo externo para o qual p
+// aponta, ou "" se p não aponta para um.
+func externalBase(from *SerializedFile, p PPtr) string {
+	idx := int(p.FileID) - 1
+	if idx < 0 || idx >= len(from.Externals) {
+		return ""
+	}
+	return strings.ToLower(filepath.Base(strings.ReplaceAll(from.Externals[idx], "\\", "/")))
 }
 
 var commonTypeStrings = map[uint32]string{
