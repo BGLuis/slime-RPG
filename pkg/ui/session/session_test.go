@@ -8,9 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
+	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/workspace"
 )
 
 type ollamaCall struct{ Model, System string }
@@ -128,6 +132,29 @@ func TestRunErrorTextDoesNotCallAFailingProviderUnavailable(t *testing.T) {
 		got := RunErrorText(provider.ErrCircuitBreakerOpen)
 		if strings.Contains(got, unavailable) || !strings.Contains(got, "Ollama") {
 			t.Errorf("%s: %q", l, got)
+		}
+	}
+}
+
+// As interfaces mostram estes erros como estão, e a frase precisa seguir o idioma.
+func TestErrorsShownToTheUserFollowTheLanguage(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	_, extractor := formats.ForceExtractor(&detector.DetectionResult{}, "bing")
+	for _, err := range []error{
+		job.ErrJobAlreadyRunning, job.ErrNoGameSelected, job.ErrSameLanguage, job.ErrNoProvider, job.ErrNoFiles,
+		job.ErrRateLimited, job.ErrProxiesLimited, job.ErrReviewRejected, job.ErrCorrectionRefused, job.ErrEmptyCorrection,
+		job.ErrGameNotWritten, job.ErrWriteCancelled, job.ErrNeedsFullRun, job.ErrContainerOutput,
+		job.Config{GamePath: "jogo"}.Validate(), formats.ErrUnsupported, extractor,
+		formats.ValidateOptions(map[string]string{"x": "y"}), detector.ErrDangerousPath, detector.ErrPathNotFound,
+		workspace.ErrInputNotADir, memory.ErrDBClosed, memory.ErrIncompatibleSchema,
+		provider.ErrRateLimited, provider.ErrAuthFailed, provider.ErrUnavailable, provider.ErrCircuitBreakerOpen,
+	} {
+		i18n.Set(i18n.PT)
+		pt := RunErrorText(err)
+		i18n.Set(i18n.EN)
+		if en := RunErrorText(err); en == pt {
+			t.Errorf("mesmo texto nos dois idiomas: %q", en)
 		}
 	}
 }

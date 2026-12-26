@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/genericjson"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
 )
@@ -45,7 +46,7 @@ func SlotForTargetLang(tgtLang, overrideSlot string) (SlotSpec, error) {
 		if spec, ok := knownSlots[norm]; ok {
 			return spec, nil
 		}
-		return SlotSpec{}, fmt.Errorf("unknown unity.slot %q (use es, ru, ja or zh-CN)", overrideSlot)
+		return SlotSpec{}, i18n.NewError("err_option_slot", overrideSlot)
 	}
 	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tgtLang), "_", "-"))
 	switch {

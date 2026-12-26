@@ -12,6 +12,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // Formato do pacote: core/io/file_access_pack.{h,cpp} e core/io/pck_packer.cpp
@@ -35,7 +37,7 @@ const (
 
 var (
 	ErrNotPack     = errors.New("not a Godot PCK file")
-	ErrUnsupported = errors.New("unsupported Godot PCK")
+	ErrUnsupported = i18n.NewError("err_godot_pck")
 	ErrEncrypted   = errors.New("encrypted Godot PCK entry")
 )
 

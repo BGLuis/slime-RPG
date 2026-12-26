@@ -13,6 +13,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/hakubox"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // Plan descreve o que um job processa.
@@ -122,7 +123,7 @@ func ForJob(det *detector.DetectionResult, opts map[string]string, srcLang, tgtL
 
 	format := ForEngine(det.Engine, opts)
 	if format == nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnsupported, det.Engine)
+		return nil, ErrUnsupported
 	}
 
 	if !info.IsDir() {
@@ -209,7 +210,7 @@ func (p *Plan) addANToolkit(det *detector.DetectionResult, format Format, slotOv
 	} else if resolved, ok := unity.IsANToolkitGame(p.Root); ok {
 		dataDir = resolved
 	} else {
-		return fmt.Errorf("%w: Assembly-CSharp.dll with ANToolkit.Localization not found", ErrUnsupported)
+		return i18n.NewError("err_no_antoolkit", ErrUnsupported)
 	}
 	spec, err := unity.SlotForTargetLang("", slotOverride)
 	if err != nil {
@@ -240,7 +241,7 @@ func (p *Plan) addUnityLocalization(det *detector.DetectionResult, format Format
 	} else if _, found, ok := unity.IsLocalizationGame(p.Root); ok {
 		bundles = found
 	} else {
-		return fmt.Errorf("%w: Unity.Localization StringTable bundles not found", ErrUnsupported)
+		return i18n.NewError("err_no_unityloc", ErrUnsupported)
 	}
 	bundlePath, err := unity.SelectLocalizationBundle(bundles, srcLang, localeOpt)
 	if err != nil {
@@ -280,7 +281,7 @@ func (p *Plan) addHakubox(info *hakubox.Info, srcLang, tgtLang string) {
 // cujo original está no backup.
 func (p *Plan) addGodot(format godotFormat) error {
 	if !godot.IsGame(p.Root) {
-		return fmt.Errorf("%w: no Godot .pck next to the executable", ErrUnsupported)
+		return i18n.NewError("err_no_godot_pck", ErrUnsupported)
 	}
 	g, err := godot.OpenGame(p.Root, format.x.CanHandle)
 	if err != nil {

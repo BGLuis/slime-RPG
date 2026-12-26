@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
 )
@@ -177,7 +178,7 @@ func SelectLocalizationBundle(bundles []string, srcLang, localeOpt string) (stri
 		for _, b := range bundles {
 			avail = append(avail, extractBundleLocaleToken(b))
 		}
-		return "", fmt.Errorf("unknown unity.locale %q (available: %s)", localeOpt, strings.Join(avail, ", "))
+		return "", i18n.NewError("err_option_locale", localeOpt, strings.Join(avail, ", "))
 	}
 
 	if src := strings.TrimSpace(srcLang); src != "" && !strings.EqualFold(src, "auto") {

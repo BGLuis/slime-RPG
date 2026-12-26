@@ -1,12 +1,12 @@
 package formats
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // Chaves de opções dos extratores (job.Config.ExtractorOptions).
@@ -32,19 +32,19 @@ var KnownOptions = []string{
 func ValidateOptions(opts map[string]string) error {
 	for k := range opts {
 		if !slices.Contains(KnownOptions, k) {
-			return fmt.Errorf("unknown extractor option %q (known: %s)", k, strings.Join(KnownOptions, ", "))
+			return i18n.NewError("err_unknown_option", k, strings.Join(KnownOptions, ", "))
 		}
 	}
 	for _, k := range []string{OptWolfPreserveTit, OptWolfRepackMode} {
 		if v := opts[k]; strings.TrimSpace(v) != "" {
 			if _, valid := parseBool(v); !valid {
-				return fmt.Errorf("invalid %s %q: use true or false", k, v)
+				return i18n.NewError("err_option_bool", k, v)
 			}
 		}
 	}
 	if v := opts[OptCSVDelimiter]; v != "" {
 		if _, ok := parseDelimiter(v); !ok {
-			return fmt.Errorf("invalid %s %q: use a single character or \\t", OptCSVDelimiter, v)
+			return i18n.NewError("err_option_delimiter", OptCSVDelimiter, v)
 		}
 	}
 	if v := opts[OptUnitySlot]; strings.TrimSpace(v) != "" {

@@ -3,8 +3,6 @@
 package formats
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"strings"
 
@@ -16,13 +14,14 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rvdata"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
 )
 
 var (
 	// ErrUnsupported indica que a detecção não encontrou um formato traduzível.
-	ErrUnsupported = errors.New("no supported game format found")
+	ErrUnsupported = i18n.NewError("err_unsupported")
 )
 
 // Format é o contrato comum dos extratores. rel é o caminho relativo à raiz do
@@ -94,7 +93,7 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 func ForceExtractor(det *detector.DetectionResult, name string) (*detector.DetectionResult, error) {
 	engine, ok := EngineFor(name, det.Engine)
 	if !ok {
-		return nil, fmt.Errorf("unknown extractor %q (use rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv or json)", name)
+		return nil, i18n.NewError("err_unknown_extractor", name)
 	}
 	forced := *det
 	if engine != det.Engine {

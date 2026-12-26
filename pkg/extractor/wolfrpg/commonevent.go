@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // ErrProProtected indica um arquivo com uma proteção comercial do WOLF RPG Pro
 // 3.x que o slime não remove; ela precisa ser removida antes da tradução (por
 // exemplo com o UberWolf).
-var ErrProProtected = errors.New("file uses WOLF RPG Pro 3.x protection; remove it first (e.g. UberWolf 'Remove Pro Protection')")
+var ErrProProtected = i18n.NewError("err_wolf_pro")
 
 var (
 	commonMagicSJIS = []byte("\x00W\x00\x00OL\x00FC\x00")

@@ -317,15 +317,8 @@ func (a *app) writeNotice(c *ui.Context) {
 
 // reviewErrorText explica por que uma correção não foi salva ou não chegou ao jogo.
 func reviewErrorText(err error) string {
-	switch {
-	case errors.Is(err, job.ErrEmptyCorrection):
-		return i18n.T("ui_review_empty")
-	case errors.Is(err, job.ErrCorrectionRefused):
-		return i18n.T("ui_review_format")
-	case errors.Is(err, job.ErrNeedsFullRun):
+	if errors.Is(err, job.ErrNeedsFullRun) {
 		return i18n.T("ui_review_full_run", i18n.T("ui_only_changed"))
-	case errors.Is(err, job.ErrGameNotWritten):
-		return i18n.T("ui_review_not_written")
 	}
 	return err.Error()
 }

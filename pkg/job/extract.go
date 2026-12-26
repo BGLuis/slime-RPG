@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -140,7 +139,7 @@ func preserveOriginal(backupDir, rel string, data []byte) error {
 		return nil
 	}
 	if err := workspace.AtomicWriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("failed to preserve original in backup: %w", err)
+		return i18n.NewError("err_keep_original", err)
 	}
 	return nil
 }
