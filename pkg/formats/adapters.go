@@ -7,6 +7,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/extractor/genericjson"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/hakubox"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/hendrix"
 	rpgjson "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rvdata"
@@ -45,6 +46,24 @@ func (f hakuboxFormat) Rewrite(rel string, data []byte) ([]byte, bool, error) {
 }
 func (hakuboxFormat) Masker() *masking.Masker {
 	return masking.NewMaskerWith(hakubox.MaskMatchers()...)
+}
+
+type hendrixFormat struct{ x *hendrix.Extractor }
+
+func (hendrixFormat) Name() string              { return "rpgmaker" }
+func (hendrixFormat) Extensions() []string      { return []string{"csv", "js"} }
+func (f hendrixFormat) Handles(rel string) bool { return f.x.CanHandle(rel) }
+func (f hendrixFormat) Extract(rel string, data []byte, _, _ string) ([]*model.Segment, error) {
+	return f.x.Extract(rel, data)
+}
+func (f hendrixFormat) Inject(rel string, data []byte, segs []*model.Segment, _, _ string) ([]byte, error) {
+	return f.x.Inject(rel, data, segs)
+}
+func (f hendrixFormat) Rewrite(rel string, data []byte) ([]byte, bool, error) {
+	return f.x.Rewrite(rel, data)
+}
+func (hendrixFormat) Masker() *masking.Masker {
+	return masking.NewMaskerWith(hendrix.MaskMatchers()...)
 }
 
 type rvData struct{ x *rvdata.Extractor }
