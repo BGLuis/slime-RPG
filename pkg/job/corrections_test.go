@@ -418,6 +418,7 @@ func TestGodotCorrectionWaitsForAFullRunWhenTheBackupIsATranslation(t *testing.T
 			meta.Files["data/pages.json"] = metadata.File{
 				TranslatedSHA256: metadata.SHA256File(filepath.Join(cfg.GamePath, "data", "pages.json")),
 				Status:           metadata.StatusPartial,
+				SourceSHA256:     meta.Files["data/pages.json"].SourceSHA256,
 			}
 			if _, err := metadata.Save(cfg.GamePath, meta); err != nil {
 				t.Fatal(err)

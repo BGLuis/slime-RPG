@@ -225,12 +225,49 @@ func (e *Extractor) injectJSON(rel string, data []byte, segs []*model.Segment, t
 	return jsonedit.ReplaceKeys(out, renames)
 }
 
+// KeyTaken indica se, com source traduzido por target, uma chave do arquivo ficaria
+// com o nome de outra do mesmo objeto. segs traz a tradução atual de cada texto.
+func (e *Extractor) KeyTaken(data []byte, segs []*model.Segment, source, target string) bool {
+	names := map[string]string{}
+	var changed []string
+	for _, s := range segs {
+		raw, _ := s.ContextValue("objectKey")
+		ptr, ok := raw.(string)
+		switch {
+		case !ok:
+		case s.Source() == source:
+			names[ptr] = target
+			changed = append(changed, ptr)
+		case s.IsResolved() && e.Accepts(s.Source(), s.Target()):
+			names[ptr] = s.Target()
+		}
+	}
+	if len(changed) == 0 {
+		return false
+	}
+	keys, err := jsonedit.Keys(data)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(keys, func(k jsonedit.StringValue) bool {
+		name, ok := names[k.Pointer]
+		if !ok {
+			name = k.Key
+		}
+		return name == target && slices.ContainsFunc(changed, func(ptr string) bool {
+			return ptr != k.Pointer && parentPointer(ptr) == parentPointer(k.Pointer)
+		})
+	})
+}
+
+func parentPointer(ptr string) string { return ptr[:strings.LastIndexByte(ptr, '/')] }
+
 // dropCollisions desfaz as renomeações de um objeto em que duas chaves
 // terminariam com o mesmo nome: a segunda esconderia a primeira.
 func dropCollisions(keys []jsonedit.StringValue, renames map[string]string) {
 	names := map[string]map[string]int{}
 	for _, k := range keys {
-		parent := k.Pointer[:strings.LastIndexByte(k.Pointer, '/')]
+		parent := parentPointer(k.Pointer)
 		name := k.Key
 		if t, ok := renames[k.Pointer]; ok {
 			name = t
@@ -241,7 +278,7 @@ func dropCollisions(keys []jsonedit.StringValue, renames map[string]string) {
 		names[parent][name]++
 	}
 	for _, k := range keys {
-		parent := k.Pointer[:strings.LastIndexByte(k.Pointer, '/')]
+		parent := parentPointer(k.Pointer)
 		for _, n := range names[parent] {
 			if n > 1 {
 				delete(renames, k.Pointer)

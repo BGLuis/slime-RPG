@@ -198,11 +198,11 @@ func TestPlanRepackOnlyWhenRepackModeIsOn(t *testing.T) {
 	process := t.TempDir()
 	touchContent(t, filepath.Join(process, "Data", "BasicData", "CommonEvent.dat"), "traduzido")
 
-	if rel, err := plan.Repack(process); err != nil || rel != "" {
+	if rel, err := plan.Repack(process, game); err != nil || rel != "" {
 		t.Fatalf("sem RepackMode nada deve ser gerado: %q %v", rel, err)
 	}
 	WolfOptions(plan.Format).RepackMode = true
-	rel, err := plan.Repack(process)
+	rel, err := plan.Repack(process, game)
 	if err != nil || rel != "Data/Data.wolf" {
 		t.Fatalf("Repack = %q, %v", rel, err)
 	}
@@ -435,7 +435,7 @@ func TestGodotPlanReadsInsideThePackAndRebuildsIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(process, "data", "story.json"), translated, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Rebuild(process); err != nil {
+	if err := plan.Rebuild(process, root); err != nil {
 		t.Fatal(err)
 	}
 	rebuilt, err := godot.OpenPack(filepath.Join(process, "Game.pck"))

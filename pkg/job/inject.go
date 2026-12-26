@@ -3,7 +3,6 @@ package job
 import (
 	"cmp"
 	"crypto/rand"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -83,7 +82,8 @@ func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, trans
 					data, rewritten = out, true
 				}
 			}
-			if !ws.IsInPlace() || rewritten {
+			// A cópia solta antiga voltaria ao contêiner atualizado.
+			if !ws.IsInPlace() || rewritten || f.file.Updated {
 				if err := writeProcess(ws, rel, data); err != nil {
 					j.updateFile(rel, event.StatusError, i18n.T("job_file_save_fail", err), 0, 0)
 					continue
@@ -158,6 +158,14 @@ func (j *Job) injectFiles(ws *workspace.Workspace, files []*extractedFile, trans
 		}
 	}
 
+	for _, f := range files {
+		// Pelo mesmo motivo, um arquivo atualizado que falhou fica como veio no jogo.
+		if f.file.Updated && f.data != nil && statuses[f.file.Rel] == "" {
+			if err := writeProcess(ws, f.file.Rel, f.data); err != nil {
+				j.updateFile(f.file.Rel, event.StatusError, i18n.T("job_file_save_fail", err), 0, 0)
+			}
+		}
+	}
 	return statuses, all
 }
 
@@ -175,14 +183,14 @@ func (j *Job) untranslated(s *model.Segment) bool {
 // quando o modo de reempacotamento está ligado. Falhar aqui só perde o
 // contêiner: os arquivos soltos traduzidos continuam sendo gravados.
 func (j *Job) repack(plan *formats.Plan, ws *workspace.Workspace) error {
-	rebuildErr := plan.Rebuild(ws.ProcessDir())
+	rebuildErr := plan.Rebuild(ws.ProcessDir(), ws.OutputDir())
 	if rebuildErr != nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhaseCommitting,
 			Message: i18n.T("job_rebuild_fail", rebuildErr),
 		})
 	}
-	rel, err := plan.Repack(ws.ProcessDir())
+	rel, err := plan.Repack(ws.ProcessDir(), ws.OutputDir())
 	if err == nil {
 		return rebuildErr
 	}
@@ -204,50 +212,33 @@ func writeProcess(ws *workspace.Workspace, rel string, data []byte) error {
 
 // recordMetadata grava .slime/meta.json cruzando original e tradução. Uma falha
 // aqui nunca invalida a tradução já gravada.
-func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string) {
+func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses, sources map[string]string) {
 	previous := metadata.Load(ws.OutputDir())
-	j.saveMetadata(ws, j.buildMetadata(ws, plan, det, backupDir, statuses, previous))
+	j.saveMetadata(ws, j.buildMetadata(ws, plan, det, backupDir, statuses, sources, previous))
 }
 
 // recordInterrupted registra uma gravação que parou no meio. Sem o hash novo, a
 // próxima execução tomaria os arquivos já trocados por editados à mão e leria a
 // tradução como original. Os demais ficam como estavam, e tudo o que esta execução
 // ia gravar fica parcial: a próxima incremental refaz os arquivos juntos.
-func (j *Job) recordInterrupted(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string, extracted []*extractedFile, committed []string) {
+func (j *Job) recordInterrupted(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses, sources map[string]string, committed []string) {
 	previous := metadata.Load(ws.OutputDir())
-	meta := j.buildMetadata(ws, plan, det, backupDir, statuses, previous)
+	meta := j.buildMetadata(ws, plan, det, backupDir, statuses, sources, previous)
 	now := meta.Files
 	meta.Files = make(map[string]metadata.File)
 	if previous != nil {
 		maps.Copy(meta.Files, previous.Files)
+		meta.Containers = previous.Containers
 	}
-	source := make(map[string][]byte)
-	for _, f := range extracted {
-		source[f.file.Rel] = f.data
-	}
-	onlyInGame := make(map[string]bool)
 	for _, path := range committed {
 		rel := filepath.ToSlash(path)
-		entry, ok := now[rel]
-		if !ok {
-			continue
+		if entry, ok := now[rel]; ok {
+			meta.Files[rel] = entry
 		}
-		// O backup não tem o texto de um arquivo editado à mão ou atualizado depois
-		// dele: refeito a partir do backup, o arquivo perderia esse texto. Uma tradução
-		// anterior do próprio Slime (execução sem backup) não tem o que perder; o hash de
-		// um arquivo sem tradução é o do jogo, e não o dela.
-		read := fmt.Sprintf("%x", sha256.Sum256(source[rel]))
-		old := meta.Files[rel]
-		ours := old.Status != metadata.StatusUnchanged && read == old.TranslatedSHA256
-		if ws.IsInPlace() && entry.OriginalSHA256 != nil && read != *entry.OriginalSHA256 && !ours {
-			onlyInGame[rel] = true
-			continue
-		}
-		meta.Files[rel] = entry
 	}
 	redo := hasOriginals(ws, backupDir)
 	for rel, status := range statuses {
-		if status == metadata.StatusUnchanged || onlyInGame[rel] {
+		if status == metadata.StatusUnchanged {
 			continue
 		}
 		entry, known := meta.Files[rel]
@@ -271,7 +262,7 @@ func reserveMetadata(ws *workspace.Workspace, statuses map[string]string) (relea
 		size += int(info.Size())
 	}
 	for rel := range statuses {
-		size += len(rel) + 300 // dois hashes, o status e os nomes dos campos
+		size += len(rel) + 400 // três hashes, o status e os nomes dos campos
 	}
 	data := make([]byte, size)
 	_, _ = rand.Read(data) // zeros não ocupariam espaço num disco com compressão
@@ -289,7 +280,7 @@ func hasOriginals(ws *workspace.Workspace, backupDir string) bool {
 }
 
 // buildMetadata monta o metadado do que está agora na pasta traduzida.
-func (j *Job) buildMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string, previous *metadata.Meta) *metadata.Meta {
+func (j *Job) buildMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses, sources map[string]string, previous *metadata.Meta) *metadata.Meta {
 	translatedDir := ws.OutputDir()
 	originalDir := ""
 	switch {
@@ -303,7 +294,7 @@ func (j *Job) buildMetadata(ws *workspace.Workspace, plan *formats.Plan, det *de
 		}
 	}
 
-	return metadata.Build(translatedDir, originalDir, metadata.BuildOptions{
+	meta := metadata.Build(translatedDir, originalDir, metadata.BuildOptions{
 		Origin:     metadata.OriginJob,
 		Extractor:  plan.Format.Name(),
 		Translator: j.cfg.ProviderName,
@@ -312,10 +303,18 @@ func (j *Job) buildMetadata(ws *workspace.Workspace, plan *formats.Plan, det *de
 		Extensions: plan.Format.Extensions(),
 		Filter:     plan.Format.Handles,
 		FileStatus: statuses,
+		FileSource: sources,
 		Previous:   previous,
 		GameName:   det.GameName,
 		Engine:     string(det.Engine),
 	})
+	meta.Containers = make(map[string]string)
+	for _, rel := range plan.Containers() {
+		if hash := metadata.SHA256File(filepath.Join(ws.InputDir(), filepath.FromSlash(rel))); hash != "" {
+			meta.Containers[rel] = hash
+		}
+	}
+	return meta
 }
 
 func (j *Job) saveMetadata(ws *workspace.Workspace, meta *metadata.Meta) {

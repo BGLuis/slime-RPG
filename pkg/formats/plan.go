@@ -27,6 +27,8 @@ type Plan struct {
 	dataRel string
 	godot   *godot.Game
 	hakubox *hakubox.Plan
+
+	containers []string
 }
 
 // Close libera os contêineres abertos pelo plano. HasContainers continua valendo.
@@ -44,10 +46,25 @@ func (p *Plan) HasContainers() bool {
 	return p.godot != nil || (p.wolf != nil && p.wolf.RepackMode) || (p.packed != nil && p.packed.Len() > 0)
 }
 
+// Containers lista os contêineres que o plano lê, relativos à raiz. Continua valendo
+// depois de Close.
+func (p *Plan) Containers() []string { return p.containers }
+
+// ReadersOf devolve, para cada arquivo do contêiner, a leitura do que está nele.
+func (p *Plan) ReadersOf(container string) map[string]func() ([]byte, error) {
+	switch {
+	case p.godot != nil:
+		return p.godot.ReadersOf(container)
+	case p.packed != nil:
+		return p.packed.ReadersOf(container)
+	}
+	return nil
+}
+
 // Repack gera o Data.wolf com os arquivos traduzidos em processDir quando o
 // modo de reempacotamento do WOLF RPG está ligado. Sem o modo, não faz nada.
 // Devolve o caminho relativo à raiz do que foi gerado.
-func (p *Plan) Repack(processDir string) (string, error) {
+func (p *Plan) Repack(processDir, outputDir string) (string, error) {
 	if p.wolf == nil || !p.wolf.RepackMode {
 		return "", nil
 	}
@@ -55,19 +72,20 @@ func (p *Plan) Repack(processDir string) (string, error) {
 	if p.packed == nil {
 		return "", nil
 	}
-	return rel, p.packed.Repack(p.dataRel, processDir, filepath.Join(processDir, filepath.FromSlash(rel)))
+	return rel, p.packed.Repack(p.dataRel, processDir, outputDir, filepath.Join(processDir, filepath.FromSlash(rel)))
 }
 
 // Rebuild regrava em processDir os contêineres (.wolf, .pck) cujos arquivos
-// foram traduzidos lá: é do contêiner que o motor do jogo lê.
-func (p *Plan) Rebuild(processDir string) error {
+// foram traduzidos lá: é do contêiner que o motor do jogo lê. Os que esta execução
+// não refez vêm de outputDir, a pasta em que a tradução é gravada.
+func (p *Plan) Rebuild(processDir, outputDir string) error {
 	if p.packed != nil {
-		if err := p.packed.Rebuild(processDir); err != nil {
+		if err := p.packed.Rebuild(processDir, outputDir); err != nil {
 			return err
 		}
 	}
 	if p.godot != nil {
-		if err := p.godot.Rebuild(processDir); err != nil {
+		if err := p.godot.Rebuild(processDir, outputDir); err != nil {
 			return err
 		}
 	}
@@ -195,6 +213,7 @@ func (p *Plan) addPacked(dirs []string, format Format, x *wolfrpg.Extractor) err
 			p.dataRel = filepath.ToSlash(rel)
 		}
 	}
+	p.containers = packed.Containers()
 	for _, rel := range packed.Pending() {
 		if format.Handles(rel) {
 			p.Files = append(p.Files, File{Rel: rel, Format: format, Read: func() ([]byte, error) { return packed.Read(rel) }})
@@ -288,6 +307,7 @@ func (p *Plan) addGodot(format godotFormat) error {
 		return err
 	}
 	p.godot = g
+	p.containers = g.Containers()
 	format.x.Reserved = g.Reserved()
 	for _, rel := range g.Files() {
 		f := File{Rel: rel, Format: format}

@@ -50,6 +50,10 @@ type File struct {
 	OriginalSHA256   *string `json:"original_sha256"`
 	TranslatedSHA256 string  `json:"translated_sha256"`
 	Status           string  `json:"status"`
+
+	// SourceSHA256 é o hash do texto que o job traduziu. Difere do original quando o
+	// jogo foi atualizado depois do backup. Vazio nos metadados antigos.
+	SourceSHA256 string `json:"source_sha256,omitempty"`
 }
 
 // Meta é o conteúdo de .slime/meta.json.
@@ -69,6 +73,10 @@ type Meta struct {
 	// Campos extras da versão Go; a versão Python ignora chaves desconhecidas.
 	GameName string `json:"game_name,omitempty"`
 	Engine   string `json:"engine,omitempty"`
+
+	// Containers é o hash de cada contêiner do jogo (.pck, .wolf) ao fim da última
+	// tradução, na pasta de onde ela lê. Outro hash é uma atualização do jogo.
+	Containers map[string]string `json:"containers,omitempty"`
 }
 
 // Report é o resultado da verificação de um arquivo.
@@ -211,6 +219,32 @@ func ResolveOriginalDir(translatedDir string, m *Meta) string {
 	return filepath.Clean(filepath.Join(translatedDir, filepath.FromSlash(*m.OriginalDir)))
 }
 
+// OriginalPath acha no backup o texto de que saiu a tradução registrada em entry: o
+// original ou, se o jogo foi atualizado depois do backup, a cópia em UpdatedPath.
+// Devolve "" se o backup não tem esse texto.
+func OriginalPath(backupDir, rel string, entry File) string {
+	backup := filepath.Join(backupDir, filepath.FromSlash(rel))
+	inBackup := SHA256File(backup)
+	if inBackup == "" {
+		return ""
+	}
+	replaced := entry.OriginalSHA256 != nil && *entry.OriginalSHA256 != inBackup // o usuário trocou o backup
+	if entry.SourceSHA256 == "" || entry.SourceSHA256 == inBackup || replaced {
+		return backup
+	}
+	if updated := UpdatedPath(backupDir, rel); SHA256File(updated) == entry.SourceSHA256 {
+		return updated
+	}
+	return ""
+}
+
+// UpdatedPath é onde o backup guarda a versão mais nova de um arquivo que ele já
+// tem. Fica fora do lugar do original, que nunca é sobrescrito: a diferença pode ser
+// uma edição à mão sobre a tradução, e não uma atualização do jogo.
+func UpdatedPath(backupDir, rel string) string {
+	return filepath.Join(backupDir, DirName, "updated", filepath.FromSlash(rel))
+}
+
 // BuildOptions descreve a execução que gerou o metadado.
 type BuildOptions struct {
 	Origin     string
@@ -221,6 +255,7 @@ type BuildOptions struct {
 	Extensions []string
 	Filter     Filter            // nil usa as extensões
 	FileStatus map[string]string // status por arquivo vindo do job
+	FileSource map[string]string // SourceSHA256 por arquivo; na falta, vale o de Previous
 	Previous   *Meta
 	GameName   string
 	Engine     string
@@ -248,6 +283,28 @@ func Build(translatedDir, originalDir string, opts BuildOptions) *Meta {
 		return opts.Previous.Files[rel].Status
 	}
 
+	// Um arquivo que o job não gravou mas mudou desde o último registro foi editado ou
+	// atualizado: com o hash novo ele passaria por tradução nossa, e a próxima execução
+	// completa o trocaria pela tradução do backup.
+	entry := func(rel, transHash string, f File) File {
+		f.TranslatedSHA256 = transHash
+		if opts.Previous == nil {
+			f.SourceSHA256 = opts.FileSource[rel]
+			return f
+		}
+		prev, known := opts.Previous.Files[rel]
+		f.SourceSHA256 = opts.FileSource[rel]
+		// Com outro original no backup, é dele que a próxima tradução parte.
+		sameOriginal := prev.OriginalSHA256 == nil || f.OriginalSHA256 == nil || *prev.OriginalSHA256 == *f.OriginalSHA256
+		if f.SourceSHA256 == "" && sameOriginal {
+			f.SourceSHA256 = prev.SourceSHA256
+		}
+		if known && opts.FileStatus != nil && opts.FileStatus[rel] == "" {
+			f.TranslatedSHA256 = prev.TranslatedSHA256
+		}
+		return f
+	}
+
 	files := make(map[string]File)
 	var originalRel *string
 	if isDir(originalDir) {
@@ -267,12 +324,12 @@ func Build(translatedDir, originalDir string, opts BuildOptions) *Meta {
 					status = StatusSuccess
 				}
 			}
-			files[rel] = File{OriginalSHA256: ptr(origHash), TranslatedSHA256: transHash, Status: status}
+			files[rel] = entry(rel, transHash, File{OriginalSHA256: ptr(origHash), Status: status})
 		}
 	} else {
 		for rel, transHash := range translated {
 			status := firstNonEmpty(opts.FileStatus[rel], prevStatus(rel), StatusSuccess)
-			files[rel] = File{TranslatedSHA256: transHash, Status: status}
+			files[rel] = entry(rel, transHash, File{Status: status})
 		}
 	}
 

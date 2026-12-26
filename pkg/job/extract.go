@@ -1,7 +1,11 @@
 package job
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -26,6 +30,43 @@ type extractedFile struct {
 	guarded  map[string]bool // segmentos que a proteção pré-injeção devolveu ao original
 	pending  []string        // ids, em Job.segments, das correções a gravar
 	inGame   string          // hash do arquivo no jogo, só em Job.shared
+}
+
+// takeUpdatedContainers aponta para dentro do contêiner os arquivos dos que mudaram
+// desde a última tradução. A cópia solta deles é a tradução da versão anterior, e
+// levada de volta ao contêiner apagaria a atualização.
+func takeUpdatedContainers(plan *formats.Plan, outputDir string) {
+	meta := metadata.Load(outputDir)
+	if meta == nil {
+		return
+	}
+	updated := make(map[string]func() ([]byte, error))
+	for _, container := range plan.Containers() {
+		known, ok := meta.Containers[container]
+		if ok && metadata.SHA256File(filepath.Join(plan.Root, filepath.FromSlash(container))) != known {
+			maps.Copy(updated, plan.ReadersOf(container))
+		}
+	}
+	inPlace := filepath.Clean(outputDir) == filepath.Clean(plan.Root)
+	for i, f := range plan.Files {
+		read, ok := updated[f.Rel]
+		if !ok {
+			continue
+		}
+		if f.Read != nil {
+			plan.Files[i].Read, plan.Files[i].Updated = read, !inPlace
+			continue
+		}
+		entry := meta.Files[f.Rel]
+		loose := metadata.SHA256File(filepath.Join(plan.Root, filepath.FromSlash(f.Rel)))
+		if loose != entry.TranslatedSHA256 {
+			continue // editado à mão
+		}
+		data, err := read()
+		if inside := fmt.Sprintf("%x", sha256.Sum256(data)); err == nil && inside != loose && inside != entry.SourceSHA256 {
+			plan.Files[i].Read, plan.Files[i].Updated = read, true
+		}
+	}
 }
 
 // incrementalFiles devolve só os arquivos cujo estado no metadado exige nova
@@ -70,7 +111,7 @@ func (j *Job) incrementalFiles(plan *formats.Plan, outputDir, backupDir string) 
 		_, known := meta.Files[f.Rel]
 		// Arquivo lido de dentro de um contêiner só chega ao backup depois de
 		// traduzido: sem registro no metadado, o Verify não tem como vê-lo.
-		if targets[f.Rel] || (f.Read != nil && !known) {
+		if targets[f.Rel] || f.Updated || (f.Read != nil && !known) {
 			files = append(files, f)
 		}
 	}
@@ -105,6 +146,9 @@ func (j *Job) extractAll(ctx context.Context, inputDir, backupDir string, files 
 				}
 			} else {
 				ef.data, ef.err = os.ReadFile(sourcePath(inputDir, backupDir, f.Rel, meta))
+				if ef.err != nil {
+					ef.data = nil // uma leitura interrompida devolve parte do arquivo
+				}
 			}
 			if ef.err == nil {
 				ef.segments, ef.err = f.Format.Extract(f.Rel, ef.data, j.cfg.SourceLang, j.cfg.TargetLang)
@@ -157,12 +201,45 @@ func sourcePath(inputDir, backupDir, rel string, meta *metadata.Meta) string {
 	if !ok || entry.Status == metadata.StatusUnchanged || entry.TranslatedSHA256 == "" {
 		return input
 	}
-	backup := filepath.Join(backupDir, filepath.FromSlash(rel))
-	if _, err := os.Stat(backup); err != nil {
-		return input
-	}
 	if metadata.SHA256File(input) != entry.TranslatedSHA256 {
 		return input
 	}
-	return backup
+	return cmp.Or(metadata.OriginalPath(backupDir, rel, entry), input)
+}
+
+// keepSources guarda no backup o texto que esta execução leu do próprio jogo e vai
+// substituir pela tradução, quando ele não é o original que já está lá. Devolve o
+// hash do que foi traduzido em cada arquivo, menos nos que partiram de uma tradução
+// anterior nossa: neles vale o que já estava registrado.
+func keepSources(ws *workspace.Workspace, backupDir string, files []*extractedFile, statuses map[string]string) (map[string]string, error) {
+	sources := make(map[string]string)
+	if !ws.IsInPlace() {
+		return sources, nil
+	}
+	previous := metadata.Load(ws.OutputDir())
+	for _, f := range files {
+		rel := f.file.Rel
+		if f.data == nil || statuses[rel] == "" || (statuses[rel] == metadata.StatusUnchanged && !f.file.Updated) {
+			continue
+		}
+		read := fmt.Sprintf("%x", sha256.Sum256(f.data))
+		if previous != nil {
+			// O hash de um arquivo sem tradução é o do jogo, e não o dela.
+			if entry := previous.Files[rel]; entry.Status != metadata.StatusUnchanged && entry.TranslatedSHA256 == read {
+				continue
+			}
+		}
+		sources[rel] = read
+		if !isDir(backupDir) {
+			continue
+		}
+		updated := metadata.UpdatedPath(backupDir, rel)
+		if metadata.SHA256File(filepath.Join(backupDir, filepath.FromSlash(rel))) == read || metadata.SHA256File(updated) == read {
+			continue
+		}
+		if err := workspace.AtomicWriteFile(updated, f.data, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return sources, nil
 }

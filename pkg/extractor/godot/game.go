@@ -118,6 +118,34 @@ func (g *Game) Files() []string {
 	return rels
 }
 
+// Containers lista os pacotes abertos, relativos à raiz do jogo.
+func (g *Game) Containers() []string {
+	rels := make([]string, len(g.packs))
+	for i, p := range g.packs {
+		rels[i] = g.relOf(p)
+	}
+	return rels
+}
+
+// ReadersOf devolve, para cada arquivo traduzível que Read lê do pacote, a leitura dele.
+func (g *Game) ReadersOf(container string) map[string]func() ([]byte, error) {
+	readers := make(map[string]func() ([]byte, error))
+	for rel, ref := range g.files {
+		if g.relOf(ref.pack) == container {
+			readers[rel] = func() ([]byte, error) { return ref.pack.Read(ref.entry) }
+		}
+	}
+	return readers
+}
+
+func (g *Game) relOf(p *Pack) string {
+	rel, err := filepath.Rel(g.root, p.Path())
+	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
 // HasLoose indica se a pasta do jogo já tem uma cópia solta do arquivo,
 // deixada por uma tradução anterior: o original dela fica no backup.
 func (g *Game) HasLoose(rel string) bool {
@@ -196,9 +224,9 @@ func (g *Game) Reserved() func(s string) bool {
 
 // Rebuild grava em overlayDir (que espelha a raiz do jogo) cada pacote cujos
 // arquivos traduzíveis diferem dos soltos: os traduzidos em overlayDir e, na
-// falta deles, os que uma tradução anterior deixou na pasta do jogo. O jogo só
+// falta deles, os que uma tradução anterior deixou em outputDir. O jogo só
 // lê do pacote; os arquivos soltos servem ao slime para refazer a tradução.
-func (g *Game) Rebuild(overlayDir string) error {
+func (g *Game) Rebuild(overlayDir, outputDir string) error {
 	for _, p := range g.packs {
 		replace := map[string][]byte{}
 		for _, e := range p.Entries {
@@ -207,8 +235,10 @@ func (g *Game) Rebuild(overlayDir string) error {
 			}
 			rel := filepath.FromSlash(e.Path)
 			data, err := os.ReadFile(filepath.Join(overlayDir, rel))
-			if err != nil {
-				data, err = os.ReadFile(filepath.Join(g.root, rel))
+			for _, dir := range []string{outputDir, g.root} {
+				if err != nil {
+					data, err = os.ReadFile(filepath.Join(dir, rel))
+				}
 			}
 			if err != nil {
 				continue

@@ -158,4 +158,7 @@ func (f godotFormat) Inject(rel string, data []byte, segs []*model.Segment, _, t
 	return f.x.Inject(rel, data, segs, tgt)
 }
 func (f godotFormat) Accepts(source, target string) bool { return f.x.Accepts(source, target) }
-func (godotFormat) Masker() *masking.Masker              { return masking.NewMaskerWith(godot.MaskMatchers()...) }
+func (f godotFormat) KeyTaken(data []byte, segs []*model.Segment, source, target string) bool {
+	return f.x.KeyTaken(data, segs, source, target)
+}
+func (godotFormat) Masker() *masking.Masker { return masking.NewMaskerWith(godot.MaskMatchers()...) }

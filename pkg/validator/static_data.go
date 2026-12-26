@@ -21,7 +21,7 @@ var (
 	rxFormulaDBJSON = regexp.MustCompile(`(?i)^(Skills|Items)\.json$`)
 )
 
-func validateRPGDataDir(ctx context.Context, webRoot, origWebRoot string, report *Report) {
+func validateRPGDataDir(ctx context.Context, webRoot string, orig originals, report *Report) {
 	dataDir := filepath.Join(webRoot, "data")
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
@@ -69,8 +69,8 @@ func validateRPGDataDir(ctx context.Context, webRoot, origWebRoot string, report
 		}
 
 		var origParsed any
-		if origWebRoot != "" {
-			if origRaw, err := os.ReadFile(filepath.Join(origWebRoot, "data", entry.Name())); err == nil {
+		if orig.webRoot != "" {
+			if origRaw, err := os.ReadFile(orig.path("data/" + entry.Name())); err == nil {
 				_ = json.Unmarshal(jsonedit.StripBOM(origRaw), &origParsed)
 			}
 		}

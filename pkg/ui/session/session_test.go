@@ -143,8 +143,8 @@ func TestErrorsShownToTheUserFollowTheLanguage(t *testing.T) {
 	_, extractor := formats.ForceExtractor(&detector.DetectionResult{}, "bing")
 	for _, err := range []error{
 		job.ErrJobAlreadyRunning, job.ErrNoGameSelected, job.ErrSameLanguage, job.ErrNoProvider, job.ErrNoFiles,
-		job.ErrRateLimited, job.ErrProxiesLimited, job.ErrReviewRejected, job.ErrCorrectionRefused, job.ErrEmptyCorrection,
-		job.ErrGameNotWritten, job.ErrWriteCancelled, job.ErrNeedsFullRun, job.ErrContainerOutput,
+		job.ErrRateLimited, job.ErrProxiesLimited, job.ErrReviewRejected, job.ErrCorrectionRefused, job.ErrEmptyCorrection, job.ErrNameTaken,
+		job.ErrGameNotWritten, job.ErrWriteCancelled, job.ErrNeedsFullRun, job.ErrGameUpdated, job.ErrContainerOutput,
 		job.Config{GamePath: "jogo"}.Validate(), formats.ErrUnsupported, extractor,
 		formats.ValidateOptions(map[string]string{"x": "y"}), detector.ErrDangerousPath, detector.ErrPathNotFound,
 		workspace.ErrInputNotADir, memory.ErrDBClosed, memory.ErrIncompatibleSchema,
