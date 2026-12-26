@@ -4,10 +4,20 @@ import (
 	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
+	"github.com/BGLuis/slime-rpg/pkg/paths"
+	"github.com/BGLuis/slime-rpg/pkg/settings"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+func saveLanguage(l i18n.Lang) error {
+	path, err := paths.SettingsDBPath()
+	if err != nil {
+		return err
+	}
+	return settings.SaveLanguage(path, l)
+}
 
 // Run abre a janela nativa e bloqueia até ela fechar.
 func Run(initialPath string) error {
@@ -22,6 +32,9 @@ func Run(initialPath string) error {
 			return chosen[0], nil
 		},
 		openPath:      mygo.Shell.OpenPath,
+		saveLanguage:  saveLanguage,
+		setTitle:      func(title string) { win.SetTitle(title) },
+		closeWindow:   func() { win.Close() },
 		newProvider:   session.NewProvider,
 		openMemory:    session.OpenMemory,
 		estimateDelay: 400 * time.Millisecond,
@@ -34,6 +47,12 @@ func Run(initialPath string) error {
 			MinWidth:  920,
 			MinHeight: 620,
 			Content:   ui.View(a.view),
+		})
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if !a.canClose() {
+				e.PreventDefault()
+				win.Invalidate()
+			}
 		})
 		a.openGame(initialPath)
 	})

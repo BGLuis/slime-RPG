@@ -154,6 +154,9 @@ proxies.txt
 # Worktrees
 .worktrees/
 
+# Impeccable local mocks/review artifacts
+.impeccable/
+
 # Go build outputs
 bin/
 *.exe

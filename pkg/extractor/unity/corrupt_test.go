@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -563,4 +564,133 @@ func TestClassesInACycleHaveALimitedTree(t *testing.T) {
 			t.Errorf("sobraram %d textos de interface e %d itens; esperava 6 e 5", len(doc.UILocalizations), len(doc.Items))
 		}
 	})
+}
+
+// writeGameMissing grava o jogo com as classes de names fora das DLLs; quem as cita passa a
+// importá-las de uma DLL que não existe.
+func writeGameMissing(t *testing.T, names ...string) (root string) {
+	t.Helper()
+	isMissing := func(typ unitytest.Type) bool { return slices.Contains(names, typ.Name) }
+	return writeGameWith(t, func(a *unitytest.Assembly) {
+		if !slices.ContainsFunc(a.Types, isMissing) {
+			return
+		}
+		a.Types = slices.DeleteFunc(a.Types, isMissing)
+		a.Refs = append(a.Refs, unitytest.Ref{Assembly: "Gone", Types: names})
+	})
+}
+
+// Quando nenhum objeto de uma classe é lido, o nome dela é o que resta para avisar.
+func TestClassesNotReadAreListed(t *testing.T) {
+	// A lista de tarefas troca de tipo: sem o dela, a missão seria lida sem a lista, e nenhuma tarefa com ela.
+	removeMissionTask := func(a *unitytest.Assembly) {
+		a.Types = slices.DeleteFunc(a.Types, func(typ unitytest.Type) bool { return typ.Name == "Asuna.NewMissions.NewMissionTask" })
+		for _, typ := range a.Types {
+			if typ.Name == "Asuna.NewMissions.NewMission" {
+				typ.Fields[len(typ.Fields)-1].Type = unitytest.List(unitytest.Class(typ.Name))
+			}
+		}
+	}
+	withoutStory := writeGameMissing(t)
+	if err := os.Remove(filepath.Join(withoutStory, "Game_Data", "StreamingAssets", "aa", "StandaloneWindows64", "story.bundle")); err != nil {
+		t.Fatal(err)
+	}
+	const dialogue, item, mission = "Asuna.Dialogues.Dialogue", "Asuna.Items.Item", "Asuna.NewMissions.NewMission"
+	for _, tc := range []struct {
+		name string
+		root string
+		want []string
+	}{
+		// O jogo tem um objeto danificado de cada classe, mas outros dela são lidos.
+		{"jogo normal", writeGameMissing(t), nil},
+		{"objeto danificado depois dos lidos", withoutStory, nil},
+		{"ciclo de 4 classes", writeGameWithCycle(t, 4), []string{dialogue}},
+		{"várias classes", writeGameMissing(t, "TMPro.TextMeshPro", "ANToolkit.Level.SceneList", "Asuna.Items.Item", "ANToolkit.Localization.Translation", "Asuna.NewMissions.NewMission"),
+			[]string{"ANToolkit.Level.SceneList", "ANToolkit.Localization.Translation", "Asuna.Items.Item", "Asuna.NewMissions.NewMission", "TMPro.TextMeshPro"}},
+		{"tarefa de uma missão", writeGameWith(t, removeMissionTask), []string{"Asuna.NewMissions.NewMissionTask"}},
+		// Weapon não aparece: sem a classe base, nada diz que ela é um item.
+		{"item", writeGameMissing(t, item), []string{item}},
+		// A árvore é gerada sem o que falta, e os campos seguintes são lidos no lugar errado.
+		{"tipo de um campo", writeGameMissing(t, "Asuna.Items.ItemStats"), []string{item, "Asuna.Items.Weapon"}},
+		{"classe base", writeGameMissing(t, "Asuna.Core.IdentifiedAsset`1"), []string{mission}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, unreadable, err := ExtractTranslation(filepath.Join(tc.root, "Game_Data"), 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(unreadable, tc.want) {
+				t.Errorf("classes não lidas = %q, esperava %q", unreadable, tc.want)
+			}
+		})
+	}
+}
+
+// Ao contrário de um bundle, sem as DLLs ou um arquivo base a extração não continua.
+func TestGameWithoutAReadableBaseFileIsAnError(t *testing.T) {
+	for name, damage := range map[string]func(dataDir string) error{
+		"sem DLLs":                func(dir string) error { return os.RemoveAll(filepath.Join(dir, "Managed")) },
+		"arquivo base danificado": func(dir string) error { return os.WriteFile(filepath.Join(dir, "level0"), []byte("level0"), 0o644) },
+		"arquivo base que não abre": func(dir string) error {
+			level := filepath.Join(dir, "level0")
+			if err := os.Remove(level); err != nil {
+				return err
+			}
+			return os.Symlink(level+".gone", level)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(writeGameMissing(t), "Game_Data")
+			if err := damage(dataDir); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skip(err) // criar um link exige privilégio
+				}
+				t.Fatal(err)
+			}
+			if raw, err := ExtractTranslationJSON(dataDir, 4); err == nil {
+				t.Errorf("ExtractTranslationJSON devolveu %d bytes, esperava um erro", len(raw))
+			}
+		})
+	}
+}
+
+// Asuna.Items.Item é um item pelo nome: fora das DLLs, a árvore de tipos do bundle ainda permite lê-lo.
+func TestItemMissingFromAssembliesIsReadWithTheTypeTreeOfTheBundle(t *testing.T) {
+	str := func(name string) unitytest.Node {
+		return unitytest.Node{Type: "string", Name: name, Children: []unitytest.Node{{Type: "Array", Name: "Array", Align: true,
+			Children: []unitytest.Node{{Type: "int", Name: "size"}, {Type: "char", Name: "data"}}}}}
+	}
+	pptr := func(name string) unitytest.Node {
+		return unitytest.Node{Type: "PPtr<Object>", Name: name, Children: []unitytest.Node{{Type: "int", Name: "m_FileID"}, {Type: "SInt64", Name: "m_PathID"}}}
+	}
+	root := writeGameMissing(t, "Asuna.Items.Item")
+	bundle := unitytest.Bundle(unitytest.BundleFile{Path: "CAB-items", Data: unitytest.SerializedFile(nil,
+		unitytest.AssetObject{PathID: 1, ClassID: unitytest.ClassMonoScript,
+			Data: unitytest.Payload("Item", 0, unitytest.Fields{0, 0, 0, 0}, "Item", "Asuna.Items", "Assembly-CSharp.dll")},
+		unitytest.AssetObject{PathID: 2, ClassID: unitytest.ClassMonoBehaviour,
+			Data: unitytest.Payload(unitytest.PPtr{}, true, unitytest.PPtr{PathID: 1}, "", "item-lamp", "Oil Lamp", "Still warm."),
+			Tree: &unitytest.Node{Type: "MonoBehaviour", Name: "Base", Children: []unitytest.Node{
+				pptr("m_GameObject"), {Type: "UInt8", Name: "m_Enabled", Align: true}, pptr("m_Script"), str("m_Name"),
+				str("TranslationGuid"), str("Name"), str("Description"),
+			}}},
+	)})
+	path := filepath.Join(root, "Game_Data", "StreamingAssets", "aa", "StandaloneWindows64", "items.bundle")
+	if err := os.WriteFile(path, bundle, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, unreadable, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc translationJson
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Items) != 1 || doc.Items[0].Name != "Oil Lamp" || doc.Items[0].Description != "Still warm." {
+		t.Errorf("itens = %+v, esperava só Oil Lamp", doc.Items)
+	}
+	// Os itens de resources.assets, sem árvore de tipos, continuam de fora.
+	if !slices.Equal(unreadable, []string{"Asuna.Items.Item"}) {
+		t.Errorf("classes não lidas = %q, esperava Asuna.Items.Item", unreadable)
+	}
 }

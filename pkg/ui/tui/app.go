@@ -228,6 +228,15 @@ func (m *Model) View() string {
 	rule := strings.Repeat(theme.SymBarThin, w)
 
 	head := []string{m.renderStepperHeader(w), rule, ""}
+	foot := []string{"", rule}
+	if m.statusMsg != "" {
+		foot = append(foot, "  "+theme.StyleTagWarning.Render(theme.SymWarning+" "+truncate(m.statusMsg, w-6)))
+	}
+	for _, l := range wrapJoin(strings.Split(strings.TrimSpace(m.renderFooter()), " · "), " · ", w-2) {
+		foot = append(foot, "  "+l)
+	}
+	room := m.height - len(head) - len(foot)
+
 	var body string
 	switch m.view {
 	case ViewOpenGame:
@@ -239,19 +248,12 @@ func (m *Model) View() string {
 	case ViewReviewing:
 		body = m.renderReviewing()
 	case ViewResult:
-		body = m.renderResult()
-	}
-	foot := []string{"", rule}
-	if m.statusMsg != "" {
-		foot = append(foot, "  "+theme.StyleTagWarning.Render(theme.SymWarning+" "+truncate(m.statusMsg, w-6)))
-	}
-	for _, l := range wrapJoin(strings.Split(strings.TrimSpace(m.renderFooter()), " · "), " · ", w-2) {
-		foot = append(foot, "  "+l)
+		body = m.renderResult(room)
 	}
 
 	// Sem o corte, o terminal descarta as primeiras linhas e o cabeçalho some.
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
-	if room := m.height - len(head) - len(foot); room > 0 && len(lines) > room {
+	if room > 0 && len(lines) > room {
 		lines = lines[:room]
 	}
 	all := append(append(head, lines...), foot...)

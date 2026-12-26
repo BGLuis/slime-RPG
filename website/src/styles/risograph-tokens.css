@@ -1,0 +1,66 @@
+/* Risograph · Tokens — Zine Risograph de Fan-Patch (Figma v2) */
+:root {
+  --riso-paper: #F3EEE2;
+  --riso-paper-bright: #FAF7F0;
+  --riso-paper-tint: #EAE3D2;
+  --riso-indigo: #16234B;
+  --riso-indigo-muted: #445175;
+  --riso-rule: #B8BDD0;
+  --riso-rule-strong: #16234B;
+  --riso-slime: #05A65B;
+  --riso-slime-dark: #037A42;
+  --riso-slime-wash: #D6F0E0;
+  --riso-vermilion: #D94B30;
+  --riso-vermilion-wash: #F6DCD4;
+
+  --font-display: 'Barlow Condensed', sans-serif;
+  --font-body: 'Schibsted Grotesk', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --font-jp: 'Zen Kaku Gothic New', 'Schibsted Grotesk', sans-serif;
+
+  --riso-radius-sm: 4px;
+  --riso-radius-md: 6px;
+  --riso-radius-lg: 8px;
+
+  --riso-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Browser surfaces themed to the Risograph paper + ink palette */
+::selection {
+  background-color: var(--riso-slime-wash);
+  color: var(--riso-indigo);
+}
+
+input,
+textarea {
+  caret-color: var(--riso-vermilion);
+}
+
+a {
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--riso-vermilion);
+  outline-offset: 2px;
+}
+
+/* Custom thin ink scrollbar */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--riso-paper-tint);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--riso-indigo-muted);
+  border: 2px solid var(--riso-paper-tint);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--riso-indigo);
+}

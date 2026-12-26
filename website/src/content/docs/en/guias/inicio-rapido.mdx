@@ -1,0 +1,57 @@
+---
+title: Quickstart
+description: Install Slime, preview cache hits with --dry-run, and translate your first RPG in under two minutes.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Download the single binary, preview translation coverage without touching original files, and play your RPG in your language in under two minutes.
+
+<Aside type="tip" title="Non-destructive by default">
+  Before modifying any game file, Slime creates an automatic backup using hardlinks (no duplicated gigabytes of audio or artwork) and writes SHA-256 verification hashes to <code>.slime/meta.json</code>.
+</Aside>
+
+## 1. Install Slime
+
+<Tabs>
+  <TabItem label="Arch Linux (AUR)">
+    ```sh
+    yay -S slime-rpg-bin
+    ```
+  </TabItem>
+  <TabItem label="Build with Go">
+    ```sh
+    git clone https://github.com/BGLuis/slime-RPG.git
+    cd slime-RPG
+    task install-cli
+    ```
+  </TabItem>
+  <TabItem label="Docker">
+    ```sh
+    docker compose build
+    SLIME_GAMES_DIR=/path/to/games docker compose run --rm slime translate -i /games/MyGame --dry-run
+    ```
+  </TabItem>
+</Tabs>
+
+## 2. Translate your first RPG
+
+Launch the desktop app (`slime --gui`) and drag your game folder in, or run directly from the CLI:
+
+```sh
+# 1. Estimate segments & SQLite cache hits without writing files
+slime translate -i ./SlimeAdventure --dry-run
+
+# 2. Translate from Japanese to English (incremental by default)
+slime translate -i ./SlimeAdventure --service google -s ja -d en
+```
+
+## 3. Essential CLI flags
+
+| Flag | Purpose | Default |
+| :--- | :--- | :--- |
+| `--service` | Choose provider: `google`, `deepl`, or `ollama` | `google` |
+| `--dry-run` | Analyze engine, files, and cache hits without modifying files | `false` |
+| `--memory-only` | Reapply cached SQLite translations 100% offline | `false` |
+| `--switch-engine` | Switch providers while preserving `reviewed` and `locked` entries | `false` |
+| `--json` | Emit structured JSON Lines events for scripts | `false` |

@@ -1,0 +1,11 @@
+---
+import RisographLayout from '../layouts/RisographLayout.astro';
+import HomePage from '../components/HomePage.astro';
+import { getHomeCopy } from '../data/home-copy';
+
+const copy = getHomeCopy('pt-BR', import.meta.env.BASE_URL);
+---
+
+<RisographLayout title={copy.pageTitle} description={copy.pageDesc} lang="pt-BR">
+  <HomePage copy={copy} />
+</RisographLayout>

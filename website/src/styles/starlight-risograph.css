@@ -1,0 +1,215 @@
+/* Starlight Risograph Editorial Theme
+   Light theme = Uncoated Risograph Paper (#F3EEE2) + Prussian Indigo (#16234B) + Slime Green (#05A65B)
+   Dark theme  = Risograph Indigo Press (#121A36) + Warm Paper Ink (#F3EEE2)
+*/
+
+:root,
+:root[data-theme='light'] {
+  --sl-font: var(--font-body);
+  --sl-font-mono: var(--font-mono);
+
+  --sl-color-white: #16234B;
+  --sl-color-gray-1: #1E2C57;
+  --sl-color-gray-2: #344169;
+  --sl-color-gray-3: #445175;
+  --sl-color-gray-4: #7A849E;
+  --sl-color-gray-5: #B8BDD0;
+  --sl-color-gray-6: #EAE3D2;
+  --sl-color-gray-7: #FAF7F0;
+  --sl-color-black: #F3EEE2;
+
+  --sl-color-bg: #F3EEE2;
+  --sl-color-bg-nav: #F3EEE2;
+  --sl-color-bg-sidebar: #EAE3D2;
+  --sl-color-bg-inline-code: #FAF7F0;
+  --sl-color-bg-accent: #D6F0E0;
+
+  --sl-color-text: #16234B;
+  --sl-color-text-accent: #037A42;
+  --sl-color-text-invert: #FAF7F0;
+
+  --sl-color-accent-low: #D6F0E0;
+  --sl-color-accent: #05A65B;
+  --sl-color-accent-high: #037A42;
+
+  --sl-color-hairline: #16234B;
+  --sl-color-hairline-light: rgba(22, 35, 75, 0.28);
+  --sl-color-hairline-shade: #16234B;
+
+  --sl-color-orange-low: #F6DCD4;
+  --sl-color-orange: #D94B30;
+  --sl-color-orange-high: #9E2E19;
+
+  --sl-color-blue-low: #DDE6F7;
+  --sl-color-blue: #1C4E8C;
+  --sl-color-blue-high: #16234B;
+
+  --sl-color-green-low: #D6F0E0;
+  --sl-color-green: #05A65B;
+  --sl-color-green-high: #037A42;
+
+  --sl-color-purple-low: #D6F0E0;
+  --sl-color-purple: #05A65B;
+  --sl-color-purple-high: #16234B;
+
+  --sl-content-width: 48rem;
+  --sl-sidebar-width: 17.5rem;
+}
+
+:root[data-theme='dark'] {
+  --sl-font: var(--font-body);
+  --sl-font-mono: var(--font-mono);
+
+  --sl-color-white: #F3EEE2;
+  --sl-color-gray-1: #EAE3D2;
+  --sl-color-gray-2: #C7CEDF;
+  --sl-color-gray-3: #99A3BF;
+  --sl-color-gray-4: #5C678A;
+  --sl-color-gray-5: #2C3863;
+  --sl-color-gray-6: #1B274F;
+  --sl-color-black: #121A36;
+
+  --sl-color-bg: #121A36;
+  --sl-color-bg-nav: #121A36;
+  --sl-color-bg-sidebar: #16234B;
+  --sl-color-bg-inline-code: #1B274F;
+
+  --sl-color-text: #F3EEE2;
+  --sl-color-text-accent: #22C98A;
+  --sl-color-text-invert: #121A36;
+
+  --sl-color-accent-low: #0A3826;
+  --sl-color-accent: #05A65B;
+  --sl-color-accent-high: #5CE0A4;
+
+  --sl-color-hairline: #3B4978;
+  --sl-color-hairline-light: rgba(243, 238, 226, 0.16);
+  --sl-color-hairline-shade: #0B1126;
+}
+
+/* Display typography in Starlight */
+.site-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.85rem;
+  letter-spacing: -0.02em;
+  gap: 0.6rem;
+  color: var(--sl-color-white);
+}
+
+.site-title img {
+  height: 1.85rem;
+  width: 1.85rem;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3,
+h1#_top {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  line-height: 1.08;
+}
+
+h1#_top {
+  font-size: clamp(2.4rem, 4vw, 3.25rem);
+}
+
+.sl-markdown-content h2 {
+  font-size: 1.9rem;
+  margin-top: 2.25rem;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--sl-color-hairline-light);
+}
+
+.starlight-aside {
+  border: 1.5px solid var(--sl-color-hairline);
+  border-inline-start: 1.5px solid var(--sl-color-hairline);
+  border-radius: 6px;
+}
+
+/* Crisp Risograph sidebar active state (no loud left border bar) */
+nav.sidebar a[aria-current='page'] {
+  background-color: var(--sl-color-accent-low);
+  color: var(--sl-color-white);
+  border: 1.5px solid var(--sl-color-hairline);
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+nav.sidebar .top-level > li > details > summary .large {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+/* Crisp Risograph header & tables */
+header.header {
+  border-bottom: 1.5px solid var(--sl-color-hairline);
+}
+
+.sidebar-pane {
+  border-inline-end: 1.5px solid var(--sl-color-hairline);
+}
+
+.right-sidebar {
+  border-inline-start: 1px solid var(--sl-color-hairline-light);
+}
+
+.sl-markdown-content table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content th {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--sl-color-gray-6);
+  border-top: 1.5px solid var(--sl-color-hairline);
+  border-bottom: 1.5px solid var(--sl-color-hairline);
+}
+
+.sl-markdown-content td {
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+}
+
+.sl-markdown-content code:not(pre code) {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 4px;
+  padding: 0.12em 0.36em;
+  font-size: 0.88em;
+}
+
+/* Expressive Code frames styled like Risograph printed sheets */
+.expressive-code .frame {
+  border: 1.5px solid var(--sl-color-hairline) !important;
+  border-radius: 6px !important;
+  overflow: hidden;
+}
+
+.pagination-links a {
+  background: var(--sl-color-gray-7);
+  border: 1.5px solid var(--sl-color-hairline);
+  border-radius: 6px;
+  box-shadow: 3px 3px 0 var(--sl-color-hairline);
+  transition: transform 160ms var(--riso-ease), box-shadow 160ms var(--riso-ease);
+}
+
+.pagination-links a:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--sl-color-hairline);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pagination-links a {
+    transition: none;
+  }
+}

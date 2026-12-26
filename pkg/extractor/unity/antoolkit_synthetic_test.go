@@ -176,6 +176,46 @@ func TestExtractTranslationJSONSkipsTextsRepeatedInBundle(t *testing.T) {
 	checkSyntheticGame(t, root)
 }
 
+// O bundle não tem MonoScript nenhum: a classe do diálogo só está em globalgamemanagers.assets.
+func TestExtractTranslationJSONReadsBundleWithScriptInBaseFile(t *testing.T) {
+	const text = "The tavern is closed."
+	script := unitytest.PPtr{FileID: 1, PathID: 1} // Asuna.Dialogues.Dialogue
+	line := unitytest.Fields{"t1", false, 0, float32(0), float32(0), text, unitytest.Items{}}
+	game := unitytest.Game()
+	game["Game_Data/StreamingAssets/aa/StandaloneWindows64/tavern.bundle"] = &fstest.MapFile{
+		Data: unitytest.Bundle(unitytest.BundleFile{
+			Path: "CAB-tavern",
+			Data: unitytest.SerializedFile([]string{"globalgamemanagers.assets"}, unitytest.AssetObject{
+				PathID: 1, ClassID: unitytest.ClassMonoBehaviour,
+				Data: unitytest.Payload(unitytest.PPtr{}, true, script, "Tavern", "dlg-tavern", false, unitytest.Items{}, unitytest.Items{line}),
+			}),
+		}),
+		Mode: 0o644,
+	}
+	root := t.TempDir()
+	if err := os.CopyFS(root, game); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc translationJson
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(doc.Dialogues, func(d translationJsonDialogue) bool { return d.Guid == "dlg-tavern" })
+	if i < 0 {
+		t.Fatalf("dlg-tavern is missing from Dialogues: %+v", doc.Dialogues)
+	}
+	if lines := doc.Dialogues[i].Lines; len(lines) != 1 || lines[0].Text != text {
+		t.Errorf("Lines = %+v, want only %q", lines, text)
+	}
+	if doc.Info.TranslationCount != 31 {
+		t.Errorf("TranslationCount = %d, want 31: the other texts must stay the same", doc.Info.TranslationCount)
+	}
+}
+
 func checkSyntheticGame(t *testing.T, root string) {
 	t.Helper()
 	dataDir, ok := IsANToolkitGame(root)
@@ -335,9 +375,12 @@ func TestExtractTranslationJSONWithClassMissingFromAssemblies(t *testing.T) {
 	root := writeGameWith(t, func(a *unitytest.Assembly) {
 		a.Types = slices.DeleteFunc(a.Types, func(typ unitytest.Type) bool { return typ.Name == "Asuna.Journal.JournalEntry" })
 	})
-	raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+	raw, unreadable, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(unreadable, []string{"Asuna.Journal.JournalEntry"}) {
+		t.Errorf("unreadable = %q, want only Asuna.Journal.JournalEntry", unreadable)
 	}
 	var doc translationJson
 	if err := json.Unmarshal(raw, &doc); err != nil {

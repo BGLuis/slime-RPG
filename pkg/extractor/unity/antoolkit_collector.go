@@ -3,6 +3,7 @@ package unity
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 )
@@ -10,6 +11,8 @@ import (
 type assetCollector struct {
 	pool   *MetadataPool
 	langID int
+
+	baseScripts map[*ObjectEntry]MonoScriptInfo
 
 	dialogues        []translationJsonDialogue
 	seenDialogues    map[string]bool
@@ -26,6 +29,8 @@ type assetCollector struct {
 	scenes           []translationJsonSceneName
 	seenScenes       map[string]bool
 	itemClassCache   map[string]bool
+	withoutTree      map[string]bool // classes cuja árvore de tipos não pôde ser gerada
+	objectRead       map[string]bool // classe com objetos -> se algum deles foi lido
 }
 
 func newAssetCollector(pool *MetadataPool, langID int) *assetCollector {
@@ -40,6 +45,8 @@ func newAssetCollector(pool *MetadataPool, langID int) *assetCollector {
 		seenItems:      make(map[string]bool),
 		seenScenes:     make(map[string]bool),
 		itemClassCache: make(map[string]bool),
+		withoutTree:    make(map[string]bool),
+		objectRead:     make(map[string]bool),
 	}
 }
 
@@ -53,8 +60,19 @@ func (c *assetCollector) isItemClass(asm, full string) bool {
 	return v
 }
 
-func (c *assetCollector) processFiles(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
+func (c *assetCollector) processBaseFiles(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
+	c.baseScripts = readScripts(files)
+	c.processFiles(files, c.baseScripts, filesByBase)
+}
+
+// Os scripts do bundle não ficam no coletor: cada chave segura o arquivo dela inteiro na memória.
+func (c *assetCollector) processBundle(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
 	scripts := readScripts(files)
+	maps.Copy(scripts, c.baseScripts)
+	c.processFiles(files, scripts, filesByBase)
+}
+
+func (c *assetCollector) processFiles(files []*SerializedFile, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) {
 	for _, sf := range files {
 		for _, obj := range sf.Objects {
 			if obj.ClassID != classIDMonoBehaviour {
@@ -79,7 +97,8 @@ func (c *assetCollector) processFiles(files []*SerializedFile, filesByBase map[s
 				c.collectJournalEntry(obj, info)
 			case full == "ANToolkit.Level.SceneList":
 				c.collectSceneNames(obj, info)
-			case c.isItemClass(info.Assembly, full):
+			// Fora das DLLs, isItemClass não reconhece nem a própria classe base.
+			case full == "Asuna.Items.Item" || c.isItemClass(info.Assembly, full):
 				c.collectItem(obj, info)
 			}
 		}
@@ -117,26 +136,33 @@ func scriptOf(obj *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesBy
 }
 
 func (c *assetCollector) readObject(obj *ObjectEntry, info MonoScriptInfo) (map[string]any, error) {
+	class := info.FullName()
 	var root *TypeNode
 	if obj.File.EnableTypeTree && int(obj.TypeID) >= 0 && int(obj.TypeID) < len(obj.File.Types) {
 		root = obj.File.Types[obj.TypeID].Root
 	}
 	if root == nil {
 		var err error
-		root, err = c.pool.GetMonoBehaviourNode(info.Assembly, info.FullName())
+		root, err = c.pool.GetMonoBehaviourNode(info.Assembly, class)
 		if err != nil {
+			c.withoutTree[class] = true
 			return nil, err
 		}
 	}
-	raw, err := obj.RawBytes()
-	if err != nil {
-		return nil, err
-	}
-	val, err := ReadValue(root, newBinReader(raw, obj.File.LittleEndian))
+	val, err := readWith(root, obj)
+	c.objectRead[class] = c.objectRead[class] || err == nil
 	if err != nil {
 		return nil, err
 	}
 	return asMap(val), nil
+}
+
+func readWith(root *TypeNode, obj *ObjectEntry) (any, error) {
+	raw, err := obj.RawBytes()
+	if err != nil {
+		return nil, err
+	}
+	return ReadValue(root, newBinReader(raw, obj.File.LittleEndian))
 }
 
 func (c *assetCollector) readUIText(comp *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) string {

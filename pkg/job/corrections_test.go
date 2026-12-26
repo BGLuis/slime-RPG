@@ -17,6 +17,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg/dxa"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/model"
@@ -448,7 +449,7 @@ func TestFailedContainerKeepsTheCorrectionPending(t *testing.T) {
 	if err := os.Symlink(filepath.Join(game, "nada"), broken); err != nil {
 		t.Skipf("sem links simbólicos: %v", err)
 	}
-	if _, err := j.WriteCorrections(context.Background()); err == nil || !strings.Contains(err.Error(), "container") {
+	if _, err := j.WriteCorrections(context.Background()); err == nil || !strings.Contains(err.Error(), "contêiner") {
 		t.Fatalf("err = %v, esperava a falha do contêiner", err)
 	}
 	if err := os.Remove(broken); err != nil {
@@ -585,6 +586,16 @@ func TestFailedWriteKeepsTheCorrectionPending(t *testing.T) {
 	}
 }
 
+// settledOnly verifica que, junto de um problema que será tentado de novo, só o de
+// err é dado como encerrado.
+func settledOnly(t *testing.T, err error, want string) {
+	t.Helper()
+	pending := i18n.NewError("review_err_file", "data/Map002.json")
+	if got := SettledProblems(errors.Join(pending, err)); len(got) != 1 || !strings.Contains(got[0].Error(), want) {
+		t.Errorf("SettledProblems = %v, quer só o problema com %q", got, want)
+	}
+}
+
 // A proteção que impede traduzir o nome de um arquivo do jogo vale também para
 // a correção; o usuário precisa saber que ela não entrou.
 func TestWriteCorrectionsReportsARefusedCorrection(t *testing.T) {
@@ -596,9 +607,10 @@ func TestWriteCorrectionsReportsARefusedCorrection(t *testing.T) {
 	j := correctionsRun(t, baseConfig(game), newMemory(t))
 	correctionsApply(t, j, "勇者", "Herói")
 	_, err := j.WriteCorrections(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "refused") {
+	if err == nil || !strings.Contains(err.Error(), "recusada") {
 		t.Fatalf("err = %v, esperava o aviso da correção recusada", err)
 	}
+	settledOnly(t, err, "recusada")
 	for _, it := range j.SegmentsForReviewFiltered("all") {
 		if it.Source == "勇者" && it.Target != "勇者" {
 			t.Errorf("a revisão mostra %q, mas o jogo ficou com o original", it.Target)
@@ -777,6 +789,8 @@ func TestWriteCorrectionsReportsErrorsTheCheckCannotFix(t *testing.T) {
 	correctionsApply(t, j, "こんにちは", "Olá")
 	if n, err := j.WriteCorrections(context.Background()); n != 1 || err == nil || !strings.Contains(err.Error(), "encontrou 1 erro") {
 		t.Errorf("WriteCorrections = %d, %v; esperava 1 arquivo e o erro da verificação", n, err)
+	} else {
+		settledOnly(t, err, "encontrou 1 erro")
 	}
 }
 
@@ -1030,6 +1044,50 @@ func TestCancelledWriteRestoresTheMetadataWithoutABackup(t *testing.T) {
 	}
 }
 
+// O jogo ficou com a correção que o usuário quis cancelar: ele precisa saber disso.
+func TestCancelledWriteThatCannotBeUndoneSaysSo(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	game, mapPath, _ := correctionsScriptGame(t)
+	j := correctionsRun(t, baseConfig(game), newMemory(t))
+	j.cfg.ValidateRuntime = true
+	correctionsApply(t, j, "こんにちは", "Olá")
+	before := read(t, mapPath)
+	occupied := false
+	ctx := contextFunc{context.Background(), func() error {
+		if !occupied {
+			if read(t, mapPath) == before {
+				return nil
+			}
+			occupied = true
+			if err := os.Remove(mapPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(mapPath, "ocupado"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return context.Canceled
+	}}
+	_, err := j.WriteCorrections(ctx)
+	if err == nil || errors.Is(err, ErrWriteCancelled) || !occupied {
+		t.Fatalf("err = %v, ocupado = %v; esperava a falha ao desfazer", err, occupied)
+	}
+	for l, want := range map[i18n.Lang]string{
+		i18n.PT: "não foi possível desfazer a gravação cancelada: ",
+		i18n.EN: "could not undo the cancelled write: ",
+	} {
+		i18n.Set(l)
+		if !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: err = %v, quer %q", l, err, want)
+		}
+	}
+	// O Windows recusa a troca por falta de permissão.
+	if !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrPermission) {
+		t.Errorf("a causa se perdeu: %#v", err)
+	}
+}
+
 // Cancelar depois de a verificação terminar não desfaz o que ela concluiu.
 func TestCancellingAfterTheCheckKeepsItsResult(t *testing.T) {
 	game, mapPath, original := correctionsScriptGame(t)
@@ -1045,7 +1103,7 @@ func TestCancellingAfterTheCheckKeepsItsResult(t *testing.T) {
 		}
 		return nil
 	}}
-	if n, err := j.WriteCorrections(ctx); n != 1 || err == nil || !strings.Contains(err.Error(), "reverted part") {
+	if n, err := j.WriteCorrections(ctx); n != 1 || err == nil || !strings.Contains(err.Error(), "devolveu ao original") {
 		t.Errorf("WriteCorrections = %d, %v; esperava o aviso da reversão", n, err)
 	}
 	if ctx.Err() == nil {

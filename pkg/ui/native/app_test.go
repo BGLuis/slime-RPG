@@ -3,9 +3,11 @@ package native
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +46,7 @@ func writeGame(t *testing.T) (root, mapPath string) {
 
 type fakeProvider struct {
 	block   bool
+	skip    []string // devolvidos sem traduzir
 	entered chan struct{}
 	once    sync.Once
 
@@ -64,6 +67,9 @@ func (f *fakeProvider) TranslateBatch(ctx context.Context, texts []string, sourc
 	out := make([]string, len(texts))
 	for i, s := range texts {
 		out[i] = "PT[" + s + "]"
+		if slices.Contains(f.skip, s) {
+			out[i] = s
+		}
 	}
 	return out, nil
 }
@@ -80,6 +86,8 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
 	i18n.Set(i18n.PT)
 	h := &harness{t: t, posts: make(chan func(), 1024), prov: &fakeProvider{entered: make(chan struct{})}}
 	dir := t.TempDir()
@@ -91,6 +99,9 @@ func newHarness(t *testing.T) *harness {
 		openMemory: func() (*memory.TranslationMemory, error) {
 			return memory.New(filepath.Join(dir, "memory.db"))
 		},
+		saveLanguage: func(i18n.Lang) error { return nil },
+		setTitle:     func(string) {},
+		closeWindow:  func() {},
 	})
 	h.Tester = ui.NewTester(h.app.view, 1080, 720)
 	t.Cleanup(h.app.shutdown)
@@ -118,22 +129,61 @@ func (h *harness) click(text string) {
 	}
 }
 
+// typeInto digita no campo desenhado logo abaixo do rótulo.
+func (h *harness) typeInto(label, text string) {
+	h.t.Helper()
+	r, ok := h.Find(label)
+	if !ok {
+		h.t.Fatalf("campo %q não está na tela: %q", label, h.Texts())
+	}
+	h.ClickAt(r.X+20, r.Y+r.H+20)
+	h.Type(text)
+}
+
+func (h *harness) open(path string) {
+	h.t.Helper()
+	h.app.openGame(path)
+	h.waitFor("detecção", func() bool { return !h.app.detecting })
+}
+
+// choose troca a opção de um seletor que mostra from.
+func (h *harness) choose(from, to string) {
+	h.t.Helper()
+	h.click(from)
+	h.click(to)
+}
+
 func (h *harness) configure(root string) {
 	h.t.Helper()
-	h.app.openGame(root)
-	h.waitFor("detecção", func() bool { return !h.app.detecting })
+	h.open(root)
 	h.click(i18n.T("ui_use_game"))
 	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
 }
 
-// snapshot grava o quadro atual em SLIME_UI_SNAPSHOTS, para inspeção visual.
+// snapshot grava o quadro atual em SLIME_UI_SNAPSHOTS, para inspeção visual, nos
+// dois idiomas e no tamanho padrão e mínimo da janela.
 func (h *harness) snapshot(name string) {
 	h.t.Helper()
 	dir := os.Getenv("SLIME_UI_SNAPSHOTS")
 	if dir == "" {
 		return
 	}
-	f, err := os.Create(filepath.Join(dir, name+".png"))
+	lang := i18n.Current()
+	for _, l := range i18n.Supported {
+		h.app.setLanguage(l)
+		for _, size := range [][2]int{{920, 620}, {1080, 720}} {
+			h.SetSize(size[0], size[1])
+			h.Frame()
+			h.writeImage(filepath.Join(dir, fmt.Sprintf("%s-%s-%d.png", name, l, size[0])))
+		}
+	}
+	h.app.setLanguage(lang)
+	h.Frame()
+}
+
+func (h *harness) writeImage(path string) {
+	h.t.Helper()
+	f, err := os.Create(path)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -154,6 +204,9 @@ func TestTranslatesChosenGameToChosenLanguage(t *testing.T) {
 	h.waitFor("estimativa", func() bool { return h.app.estimate != nil })
 	if h.app.estimate.SegmentsTotal == 0 {
 		t.Fatal("a estimativa deveria contar os textos do jogo escolhido")
+	}
+	if !h.HasText(i18n.T("ui_stat_time")) || !h.HasText("~ 2s") {
+		t.Errorf("a estimativa deveria mostrar o tempo aproximado: %q", h.Texts())
 	}
 	h.snapshot("2-configurar")
 
@@ -228,12 +281,51 @@ func TestProviderErrorIsShown(t *testing.T) {
 	}
 }
 
+// Sem a chave o provedor não pode ser criado: some o tempo, não a estimativa.
+func TestDeepLWithoutKeyEstimatesWithoutTime(t *testing.T) {
+	t.Setenv("DEEPL_API_KEY", "")
+	h := newHarness(t)
+	h.app.newProvider = session.NewProvider
+	root, _ := writeGame(t)
+	h.configure(root)
+
+	reestimated := func(why string) {
+		t.Helper()
+		h.waitFor(why, func() bool { return !h.app.estimating })
+		if h.app.estimate == nil || h.app.estimate.SegmentsTotal == 0 || h.app.estimateErr != nil || h.app.errMsg() != "" {
+			t.Fatalf("%s: estimativa = %+v, erros %v e %q", why, h.app.estimate, h.app.estimateErr, h.app.errMsg())
+		}
+	}
+	reestimated("Google")
+	if !h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("o Google deveria ter tempo aproximado: %q", h.Texts())
+	}
+
+	h.click("DeepL")
+	reestimated("DeepL sem chave")
+	if h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("sem a chave não há tempo a mostrar: %q", h.Texts())
+	}
+
+	h.typeInto(i18n.T("ui_label_deepl_key"), "chave")
+	reestimated("DeepL com chave")
+	if !h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("preencher a chave deveria trazer o tempo: %q", h.Texts())
+	}
+
+	h.click(i18n.T("tui_provider_memory"))
+	reestimated("só memória")
+	if h.HasText(i18n.T("ui_stat_time")) {
+		t.Errorf("só com a memória não há tempo a mostrar: %q", h.Texts())
+	}
+}
+
 func TestFolderWithoutGameCannotProceed(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()
 	h.app.openGame(dir)
 	h.waitFor("detecção", func() bool { return !h.app.detecting })
-	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg == "" {
+	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg() == "" {
 		t.Errorf("pasta sem jogo não deveria avançar: %q", h.Texts())
 	}
 }

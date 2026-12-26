@@ -1,0 +1,501 @@
+---
+import type { HomeCopy } from '../data/home-copy';
+
+interface Props {
+  copy: HomeCopy;
+}
+
+const { copy } = Astro.props;
+const base = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+const logoSrc = `${base}slime-logo.svg`;
+const docsPrefix = copy.lang === 'en' ? `${base}en/` : base;
+const firstInstall = copy.hero.installMethods[0];
+const firstDemo = copy.hero.demos[0];
+---
+
+<header class="riso-header">
+  <div class="riso-container riso-header-inner">
+    <a class="riso-brand" href={docsPrefix} aria-label="Slime RPG">
+      <img class="riso-brand-logo" src={logoSrc} alt="" width="36" height="36" />
+      <span class="riso-brand-word">SLIME</span>
+    </a>
+
+    <nav class="riso-nav" aria-label="Navegação principal">
+      <a href={`${docsPrefix}guias/inicio-rapido/`}>{copy.nav.guides}</a>
+      <a href={`${docsPrefix}engines/visao-geral/`}>{copy.nav.engines}</a>
+      <a href={`${docsPrefix}interfaces/gui/`}>{copy.nav.interfaces}</a>
+      <a href="https://github.com/BGLuis/slime-RPG" target="_blank" rel="noreferrer">{copy.nav.github}</a>
+      <a href={copy.nav.switchLangHref}>{copy.nav.switchLangLabel}</a>
+    </nav>
+
+    <button
+      class="riso-menu-btn"
+      type="button"
+      aria-expanded="false"
+      aria-controls="riso-mobile-drawer"
+      data-menu-toggle
+      data-open-label={copy.nav.menuLabel}
+      data-close-label={copy.nav.closeLabel}
+    >
+      {copy.nav.menuLabel}
+    </button>
+  </div>
+
+  <nav id="riso-mobile-drawer" class="riso-mobile-drawer" aria-label="Menu mobile">
+    <a href={`${docsPrefix}guias/inicio-rapido/`}>{copy.nav.guides}</a>
+    <a href={`${docsPrefix}engines/visao-geral/`}>{copy.nav.engines}</a>
+    <a href={`${docsPrefix}interfaces/gui/`}>{copy.nav.interfaces}</a>
+    <a href="https://github.com/BGLuis/slime-RPG" target="_blank" rel="noreferrer">{copy.nav.github}</a>
+    <a href={copy.nav.switchLangHref}>{copy.nav.switchLangLabel}</a>
+  </nav>
+</header>
+
+<main>
+  <!-- 1. HERO SPREAD -->
+  <section class="riso-hero">
+    <div class="riso-container riso-hero-grid">
+      <div class="riso-hero-copy">
+        <h1 class="riso-h1">
+          {copy.hero.h1Line1}<br />{copy.hero.h1Line2}
+        </h1>
+        <p class="riso-lead">{copy.hero.lead}</p>
+
+        <div class="riso-cta-row">
+          <a class="riso-btn riso-btn-primary" href={copy.hero.primaryHref}>
+            {copy.hero.primaryCta}
+          </a>
+          <a class="riso-btn riso-btn-secondary" href={copy.hero.secondaryHref}>
+            {copy.hero.secondaryCta}
+          </a>
+        </div>
+
+        <div class="riso-install" data-install-widget>
+          <div class="riso-install-tabs" role="tablist" aria-label="Install methods">
+            {copy.hero.installMethods.map((m, idx) => (
+              <button
+                type="button"
+                role="tab"
+                class="riso-install-tab"
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                data-install-tab={m.id}
+                data-cmd={m.cmd}
+                data-note={m.note}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          <div class="riso-install-row">
+            <div class="riso-install-cmd-wrap">
+              <code class="riso-install-cmd" data-install-cmd>{firstInstall.cmd}</code>
+              <span class="riso-dot-live" aria-hidden="true"></span>
+            </div>
+            <button
+              type="button"
+              class="riso-copy-btn"
+              data-copy-btn
+              data-copy-label={copy.hero.copyLabel}
+              data-copied-label={copy.hero.copiedLabel}
+            >
+              {copy.hero.copyLabel}
+            </button>
+          </div>
+          <p class="riso-install-note" data-install-note>{firstInstall.note}</p>
+        </div>
+      </div>
+
+      <!-- Signature Focal Piece: Continuous Risograph Ink Token-Protection Diagram -->
+      <div class="riso-diagram-shell">
+        <div class="riso-demo-switcher" role="tablist" aria-label="Engine dialogue examples">
+          {copy.hero.demos.map((d, idx) => (
+            <button
+              type="button"
+              role="tab"
+              class="riso-demo-tab"
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              data-demo-tab={d.id}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+
+        <div class="riso-diagram" data-demo-container>
+          <span class="riso-crop tl" aria-hidden="true"></span>
+          <span class="riso-crop tr" aria-hidden="true"></span>
+          <span class="riso-crop bl" aria-hidden="true"></span>
+          <span class="riso-crop br" aria-hidden="true"></span>
+
+          <svg class="riso-crosshair top" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="5" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="10" y1="1" x2="10" y2="19" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="1" y1="10" x2="19" y2="10" stroke="#D94B30" stroke-width="1.3" />
+          </svg>
+          <svg class="riso-crosshair bot" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="5" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="10" y1="1" x2="10" y2="19" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="1" y1="10" x2="19" y2="10" stroke="#D94B30" stroke-width="1.3" />
+          </svg>
+          <svg class="riso-crosshair left" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="5" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="10" y1="1" x2="10" y2="19" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="1" y1="10" x2="19" y2="10" stroke="#D94B30" stroke-width="1.3" />
+          </svg>
+          <svg class="riso-crosshair right" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="5" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="10" y1="1" x2="10" y2="19" stroke="#D94B30" stroke-width="1.3" />
+            <line x1="1" y1="10" x2="19" y2="10" stroke="#D94B30" stroke-width="1.3" />
+          </svg>
+
+          <!-- Continuous 2-ink green/indigo Risograph path linking source -> locked tokens -> output -->
+          <svg class="riso-ribbon-svg" viewBox="0 0 640 420" preserveAspectRatio="none" fill="none" aria-hidden="true">
+            <path
+              d="M350 76 V112 C350 132 334 140 314 140 H108 C64 140 48 164 48 198 C48 232 64 252 108 252 H532 C576 252 592 272 592 302 C592 332 576 344 532 344 H374 C354 344 346 354 346 376"
+              stroke="#05A65B"
+              stroke-width="22"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M350 76 V112 C350 132 334 140 314 140 H108 C64 140 48 164 48 198 C48 232 64 252 108 252 H532 C576 252 592 272 592 302 C592 332 576 344 532 344 H374 C354 344 346 354 346 376"
+              stroke="#16234B"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+
+          <div class="riso-dialogue-card">
+            <span class="riso-dialogue-meta" data-demo-file>{firstDemo.file}</span>
+            <p class="riso-dialogue-jp" data-demo-source>{firstDemo.source}</p>
+          </div>
+
+          <div class="riso-diagram-mid">
+            <p class="riso-callout-note top-right" data-demo-note-top>{firstDemo.noteTop}</p>
+            <div class="riso-tokens-row" data-demo-tokens>
+              {firstDemo.tokens.map((tk) => (
+                <div class="riso-token-item">
+                  <span class="riso-token-stamp">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <rect x="3" y="7" width="10" height="7" rx="1.5" fill="#16234B" />
+                      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="#16234B" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                    <span>{tk.code}</span>
+                  </span>
+                  <span class="riso-token-caption">{tk.locks}</span>
+                </div>
+              ))}
+            </div>
+            <p class="riso-callout-note bot-left" data-demo-note-bot>{firstDemo.noteBot}</p>
+          </div>
+
+          <div class="riso-dialogue-card">
+            <span class="riso-dialogue-meta is-ok" data-demo-status>{firstDemo.status}</span>
+            <div class="riso-dialogue-out-row">
+              <p class="riso-dialogue-out" data-demo-output>{firstDemo.output}</p>
+              <svg width="24" height="24" viewBox="0 0 18 18" fill="none" aria-hidden="true" style="flex-shrink:0">
+                <rect x="1.5" y="1.5" width="15" height="15" rx="2" stroke="#05A65B" stroke-width="1.5" />
+                <path d="M5 9.2L7.8 12L13.5 6" stroke="#D94B30" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. FULL-WIDTH 6-ENGINE RULED LEDGER -->
+  <section class="riso-ledger-band" aria-label="Supported game engines and formats">
+    <div class="riso-ledger-grid">
+      {copy.engines.map((eng) => (
+        <a class="riso-ledger-cell" href={eng.href}>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true" style="flex-shrink:0;margin-top:2px">
+            <rect x="1.5" y="1.5" width="15" height="15" rx="2" stroke="#05A65B" stroke-width="1.5" />
+            <path d="M5 9.2L7.8 12L13.5 6" stroke="#D94B30" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>
+            <span class="riso-ledger-name">{eng.name}</span>
+            <span class="riso-ledger-ext">{eng.ext}</span>
+          </span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <!-- 3. HORIZONTAL BANDED TRANSLATION COURSES -->
+  <section class="riso-courses">
+    <div class="riso-container">
+      <div class="riso-courses-head">
+        <h2 class="riso-h2">{copy.courses.heading}</h2>
+        <p class="riso-courses-sub">{copy.courses.sub}</p>
+      </div>
+
+      <div class="riso-bands">
+        {copy.courses.items.map((item) => (
+          <div class:list={['riso-band-row', item.highlight && 'is-highlight']}>
+            <span class="riso-band-num">{item.step}</span>
+            <h3 class="riso-band-title">{item.title}</h3>
+            <p class="riso-band-body">{item.body}</p>
+            <span class="riso-band-meta">{item.meta}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. ASYMMETRIC SPREAD: 3 INTERFACES + LIVE REFACTORED APP PREVIEW -->
+  <section class="riso-modes-band">
+    <div class="riso-container riso-modes-grid">
+      <div class="riso-modes-left">
+        <h2 class="riso-h2">
+          {copy.modes.headingLine1}<br />{copy.modes.headingLine2}
+        </h2>
+        <p class="riso-modes-sub">{copy.modes.sub}</p>
+
+        <div class="riso-mode-list" role="tablist" aria-label="Operating modes">
+          {copy.modes.items.map((mode, idx) => (
+            <button
+              type="button"
+              role="tab"
+              class="riso-mode-btn"
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              data-mode-tab={mode.id}
+            >
+              <span class="riso-mode-top">
+                <span class="riso-mode-name">{mode.title}</span>
+                <code class="riso-mode-cmd">{mode.cmd}</code>
+              </span>
+              <span class="riso-mode-desc">{mode.desc}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <!-- Interactive Risograph Window -->
+      <div class="riso-app-window" data-mode-window>
+        <div class="riso-app-bar">
+          <span class="riso-app-bar-brand">
+            <img src={logoSrc} alt="" width="22" height="22" />
+            <span data-win-title>{copy.modes.gui.barTitle}</span>
+          </span>
+          <span class="riso-app-bar-steps" data-win-steps>{copy.modes.gui.steps}</span>
+        </div>
+
+        <!-- GUI Panel -->
+        <div class="riso-app-panel" data-mode-panel="gui" data-bar-title={copy.modes.gui.barTitle} data-bar-steps={copy.modes.gui.steps}>
+          <div class="riso-gui-folder">
+            <div>
+              <p class="riso-gui-title">{copy.modes.gui.gameName}</p>
+              <p class="riso-gui-meta">{copy.modes.gui.gameMeta}</p>
+            </div>
+            <span class="riso-gui-link">{copy.modes.gui.changeFolder}</span>
+          </div>
+
+          <div>
+            <div class="riso-gui-est-head">
+              <p class="riso-gui-count">{copy.modes.gui.headline}</p>
+              <span class="riso-gui-cache">{copy.modes.gui.cacheNote}</span>
+            </div>
+            <div class="riso-progress-track" aria-hidden="true">
+              <div class="riso-progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="riso-gui-foot">
+            <span class="riso-gui-meta">{copy.modes.gui.footerMeta}</span>
+            <a class="riso-btn riso-btn-primary" href={`${docsPrefix}interfaces/gui/`}>
+              {copy.modes.gui.action}
+            </a>
+          </div>
+        </div>
+
+        <!-- TUI Panel -->
+        <div class="riso-app-panel" data-mode-panel="tui" data-bar-title={copy.modes.tui.barTitle} data-bar-steps={copy.modes.tui.steps} hidden>
+          <div class="riso-tui-banner">{copy.modes.tui.banner}</div>
+          <div class="riso-tui-table">
+            {copy.modes.tui.rows.map((r) => (
+              <div class="riso-tui-row">
+                <span>{r.file}</span>
+                <span class:list={['riso-tui-status', r.kind]}>{r.status}</span>
+                <span class="riso-tui-detail">{r.detail}</span>
+              </div>
+            ))}
+          </div>
+          <p class="riso-tui-keys">{copy.modes.tui.keys}</p>
+        </div>
+
+        <!-- CLI Panel -->
+        <div class="riso-app-panel" data-mode-panel="cli" data-bar-title={copy.modes.cli.barTitle} data-bar-steps={copy.modes.cli.steps} hidden>
+          <div class="riso-cli-box">
+            {copy.modes.cli.lines.map((ln) => (
+              <span class:list={['riso-cli-line', ln.tone || 'ink']}>{ln.text}</span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 5. PRINTED INDIGO FOOTER SHEET -->
+<footer class="riso-footer">
+  <div class="riso-container">
+    <div class="riso-footer-top">
+      <div>
+        <h2 class="riso-footer-h2">{copy.footer.heading}</h2>
+        <p class="riso-footer-sub">{copy.footer.sub}</p>
+      </div>
+      <div class="riso-footer-actions">
+        <a
+          class="riso-btn riso-btn-footer-primary"
+          href="https://github.com/BGLuis/slime-RPG/releases"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {copy.footer.primaryCta}
+        </a>
+        <a
+          class="riso-btn riso-btn-footer-outline"
+          href="https://github.com/BGLuis/slime-RPG"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {copy.footer.secondaryCta}
+        </a>
+      </div>
+    </div>
+
+    <div class="riso-footer-bot">
+      <span class="riso-footer-colophon">
+        <img src={logoSrc} alt="" width="24" height="24" />
+        <span>{copy.footer.colophon}</span>
+      </span>
+      <div class="riso-footer-links">
+        {copy.footer.links.map((lk) => (
+          <a href={lk.href} target={lk.external ? '_blank' : undefined} rel={lk.external ? 'noreferrer' : undefined}>
+            {lk.label}
+          </a>
+        ))}
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script define:vars={{ demos: copy.hero.demos }}>
+  // 1. Mobile drawer toggle
+  const menuBtn = document.querySelector('[data-menu-toggle]');
+  const drawer = document.getElementById('riso-mobile-drawer');
+  if (menuBtn && drawer) {
+    menuBtn.addEventListener('click', () => {
+      const open = drawer.classList.toggle('is-open');
+      menuBtn.setAttribute('aria-expanded', String(open));
+      menuBtn.textContent = open
+        ? menuBtn.getAttribute('data-close-label') || 'Fechar'
+        : menuBtn.getAttribute('data-open-label') || 'Menu';
+    });
+  }
+
+  // 2. Quick-install tabs + Copy to clipboard
+  const installWidget = document.querySelector('[data-install-widget]');
+  if (installWidget) {
+    const tabs = installWidget.querySelectorAll('[data-install-tab]');
+    const cmdEl = installWidget.querySelector('[data-install-cmd]');
+    const noteEl = installWidget.querySelector('[data-install-note]');
+    const copyBtn = installWidget.querySelector('[data-copy-btn]');
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        tabs.forEach((t) => t.setAttribute('aria-selected', 'false'));
+        tab.setAttribute('aria-selected', 'true');
+        if (cmdEl) cmdEl.textContent = tab.getAttribute('data-cmd') || '';
+        if (noteEl) noteEl.textContent = tab.getAttribute('data-note') || '';
+      });
+    });
+
+    if (copyBtn && cmdEl) {
+      copyBtn.addEventListener('click', async () => {
+        const text = cmdEl.textContent || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          const original = copyBtn.getAttribute('data-copy-label') || 'Copiar';
+          copyBtn.textContent = copyBtn.getAttribute('data-copied-label') || 'Copiado ✓';
+          window.setTimeout(() => {
+            copyBtn.textContent = original;
+          }, 1800);
+        } catch {
+          // Clipboard API unavailable in non-secure contexts
+        }
+      });
+    }
+  }
+
+  // 3. Interactive Hero Token-Protection switcher
+  const demoTabs = document.querySelectorAll('[data-demo-tab]');
+  const demoContainer = document.querySelector('[data-demo-container]');
+  if (demoTabs.length && demoContainer) {
+    const fileEl = demoContainer.querySelector('[data-demo-file]');
+    const srcEl = demoContainer.querySelector('[data-demo-source]');
+    const outEl = demoContainer.querySelector('[data-demo-output]');
+    const statusEl = demoContainer.querySelector('[data-demo-status]');
+    const noteTopEl = demoContainer.querySelector('[data-demo-note-top]');
+    const noteBotEl = demoContainer.querySelector('[data-demo-note-bot]');
+    const tokensEl = demoContainer.querySelector('[data-demo-tokens]');
+
+    const lockSvg =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<rect x="3" y="7" width="10" height="7" rx="1.5" fill="#16234B"/>' +
+      '<path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="#16234B" stroke-width="1.8" stroke-linecap="round"/></svg>';
+
+    demoTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const id = tab.getAttribute('data-demo-tab');
+        const match = demos.find((d) => d.id === id);
+        if (!match) return;
+        demoTabs.forEach((t) => t.setAttribute('aria-selected', 'false'));
+        tab.setAttribute('aria-selected', 'true');
+        if (fileEl) fileEl.textContent = match.file;
+        if (srcEl) srcEl.textContent = match.source;
+        if (outEl) outEl.textContent = match.output;
+        if (statusEl) statusEl.textContent = match.status;
+        if (noteTopEl) noteTopEl.textContent = match.noteTop;
+        if (noteBotEl) noteBotEl.textContent = match.noteBot;
+        if (tokensEl) {
+          tokensEl.innerHTML = match.tokens
+            .map(
+              (tk) =>
+                `<div class="riso-token-item"><span class="riso-token-stamp">${lockSvg}<span>${tk.code}</span></span><span class="riso-token-caption">${tk.locks}</span></div>`
+            )
+            .join('');
+        }
+      });
+    });
+  }
+
+  // 4. Interactive 3-Mode Preview switcher (GUI / TUI / CLI)
+  const modeTabs = document.querySelectorAll('[data-mode-tab]');
+  const modeWin = document.querySelector('[data-mode-window]');
+  if (modeTabs.length && modeWin) {
+    const panels = modeWin.querySelectorAll('[data-mode-panel]');
+    const winTitle = modeWin.querySelector('[data-win-title]');
+    const winSteps = modeWin.querySelector('[data-win-steps]');
+
+    modeTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const id = tab.getAttribute('data-mode-tab');
+        modeTabs.forEach((t) => t.setAttribute('aria-selected', 'false'));
+        tab.setAttribute('aria-selected', 'true');
+        panels.forEach((panel) => {
+          const active = panel.getAttribute('data-mode-panel') === id;
+          panel.toggleAttribute('hidden', !active);
+          if (active) {
+            if (winTitle) winTitle.textContent = panel.getAttribute('data-bar-title') || '';
+            if (winSteps) winSteps.textContent = panel.getAttribute('data-bar-steps') || '';
+          }
+        });
+      });
+    });
+  }
+</script>

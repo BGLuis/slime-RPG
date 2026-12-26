@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/BGLuis/slime-rpg/pkg/event"
@@ -148,7 +149,8 @@ func (m *Model) updateResult(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) renderResult() string {
+// renderResult recebe em room as linhas que cabem no corpo da tela.
+func (m *Model) renderResult(room int) string {
 	snap := m.snapshot
 	w := m.contentWidth() - len(indent) - 1
 	title := i18n.T("tui_result_ok")
@@ -183,25 +185,42 @@ func (m *Model) renderResult() string {
 	listed := 0
 	extraIssues := 0
 	maxResultRows := max(maxFileRows, min(16, m.height-16))
-	for _, f := range snap.Files {
-		if f.Status != event.StatusError && f.Status != event.StatusPartial {
-			continue
+	issues := slices.DeleteFunc(slices.Clone(snap.Files), func(f job.FileProgress) bool {
+		return f.Status != event.StatusError && f.Status != event.StatusPartial && f.Outcome == ""
+	})
+	const below = 8 // linha em branco, caixa dos caminhos (5), linha em branco e código de saída
+	noticed := slices.ContainsFunc(issues, func(f job.FileProgress) bool { return f.Outcome != "" })
+	if noticed {
+		maxResultRows = room - len(lines) - below
+	}
+	for _, f := range issues {
+		tag := theme.StyleTagWarning.Render(theme.SymWarning + " " + i18n.T("tui_tag_notice"))
+		switch f.Status {
+		case event.StatusPartial:
+			tag = theme.StyleTagWarning.Render(theme.SymWarning + " " + i18n.T("tui_tag_partial"))
+		case event.StatusError:
+			tag = theme.StyleTagError.Render(theme.SymCross + " " + i18n.T("tui_tag_error"))
 		}
-		if listed == maxResultRows {
+		rows := []string{" " + tag + " " + f.Path + ": " + f.Message}
+		if f.Outcome != "" {
+			rows = []string{" " + tag + " " + f.Path + ":"}
+			for _, l := range noticeRows(f, w-3, maxResultRows-listed-1) {
+				rows = append(rows, "   "+l)
+			}
+		}
+		if listed > 0 && listed+len(rows) > maxResultRows {
 			extraIssues++
 			continue
 		}
-		listed++
-		tag := theme.StyleTagWarning.Render(theme.SymWarning + " " + i18n.T("tui_tag_partial"))
-		if f.Status == event.StatusError {
-			tag = theme.StyleTagError.Render(theme.SymCross + " " + i18n.T("tui_tag_error"))
+		listed += len(rows)
+		for _, row := range rows {
+			lines = append(lines, truncate(row, w))
 		}
-		lines = append(lines, truncate(" "+tag+" "+f.Path+": "+f.Message, w))
 	}
 	if extraIssues > 0 {
 		lines = append(lines, theme.StyleMuted.Render(" + "+i18n.T("tui_trans_more", extraIssues)))
 	}
-	if listed > 0 {
+	if listed > 0 && (!noticed || len(lines)+below <= room) {
 		lines = append(lines, "")
 	}
 
@@ -214,4 +233,17 @@ func (m *Model) renderResult() string {
 	}, w)...)
 	lines = append(lines, "", strings.TrimSpace(i18n.T("tui_result_exit", snap.ExitCode)))
 	return indentLines(lines)
+}
+
+// noticeRows quebra em até room linhas a mensagem de um arquivo com aviso. Se ela não
+// couber, cita menos classes, e só com uma citada a última linha passa de width.
+func noticeRows(f job.FileProgress, width, room int) []string {
+	rows := wrapJoin(strings.Fields(f.Message), " ", width)
+	for shown := len(f.Unread) - 1; shown > 0 && len(rows) > room; shown-- {
+		rows = wrapJoin(strings.Fields(f.MessageNaming(shown)), " ", width)
+	}
+	if room = max(room, 1); len(rows) > room {
+		rows = append(rows[:room-1], strings.Join(rows[room-1:], " "))
+	}
+	return rows
 }

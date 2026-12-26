@@ -194,6 +194,11 @@ feed:
 	return results, nil
 }
 
+// CountBatches diz em quantos lotes o motor divide textos distintos para o provedor.
+func CountBatches(texts []string, caps provider.Capabilities) int {
+	return len(makeBatches(texts, caps))
+}
+
 // makeBatches agrupa textos até o limite de caracteres e de itens do provedor,
 // contando o tamanho do delimitador que o provedor usa para uni-los.
 func makeBatches(texts []string, caps provider.Capabilities) [][]string {
