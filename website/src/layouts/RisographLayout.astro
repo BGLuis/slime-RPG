@@ -1,0 +1,42 @@
+---
+import '../styles/fonts.css';
+import '../styles/risograph-tokens.css';
+import '../styles/home.css';
+
+interface Props {
+  title: string;
+  description: string;
+  lang: 'pt-BR' | 'en';
+}
+
+const { title, description, lang } = Astro.props;
+const base = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
+const directionContractComment = `<!--
+THESIS: Slime as a tactile 2-ink Risograph fan-patch zine for RPG players, refusing dark-navy SaaS card grids.
+OWN-WORLD: Uncoated cream paper (#F3EEE2), Prussian indigo ink (#16234B), slime green overprint (#05A65B), vermilion registration marks (#D94B30); Barlow Condensed display + Schibsted Grotesk + JetBrains Mono + Zen Kaku Gothic New.
+STORY: Players see a real Japanese RPG dialogue locked behind opaque __XTOK__ tokens and restored intact into their language, drop their folder, and play without broken scripts.
+FIRST VIEWPORT: Pipe-ruled editorial header with Slime Overprint logo, massive condensed headline + tactile download button + copyable install strip on left, interactive continuous green-ribbon token diagram on right, 6-engine ruled ledger across the fold.
+FORM: Risograph Fan-Patch Zine (candidate 6, seed key 69bf80a2).
+FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
+-->`;
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/svg+xml" href={`${base}slime-logo.svg`} />
+    <meta name="theme-color" content="#F3EEE2" />
+  </head>
+  <body class="riso-body">
+    <Fragment set:html={directionContractComment} />
+    <div class="riso-grain" aria-hidden="true"></div>
+    <slot />
+  </body>
+</html>

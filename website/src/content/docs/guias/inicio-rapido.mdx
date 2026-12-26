@@ -1,0 +1,68 @@
+---
+title: Início rápido
+description: Instale o Slime, simule com --dry-run e traduza seu primeiro RPG em menos de dois minutos.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Baixe o executável único, simule a tradução sem tocar nos arquivos originais e abra o seu RPG em português em menos de dois minutos.
+
+<Aside type="tip" title="Seus arquivos originais nunca ficam em risco">
+  Antes de gravar qualquer tradução, o Slime cria um backup usando hardlinks (não duplica gigas de música ou ilustrações) e registra hashes SHA-256 em <code>.slime/meta.json</code>.
+</Aside>
+
+## 1. Instale o Slime
+
+O mesmo arquivo contém o app desktop (GUI), o terminal interativo (TUI) e os comandos de automação (CLI).
+
+<Tabs>
+  <TabItem label="Arch Linux (AUR)">
+    ```sh
+    # Instala o binário, atalho no menu e ação 'Traduzir Pasta' no Nemo/Dolphin
+    yay -S slime-rpg-bin
+    ```
+  </TabItem>
+  <TabItem label="Compilar com Go">
+    ```sh
+    git clone https://github.com/BGLuis/slime-RPG.git
+    cd slime-RPG
+    task install-cli
+    ```
+  </TabItem>
+  <TabItem label="Docker">
+    ```sh
+    docker compose build
+    SLIME_GAMES_DIR=/caminho/jogos docker compose run --rm slime translate -i /games/AventuraDoSlime --dry-run
+    ```
+  </TabItem>
+</Tabs>
+
+## 2. Traduza seu primeiro RPG
+
+Você pode abrir o app gráfico (`slime --gui`) e arrastar a pasta do jogo, ou rodar direto pelo terminal:
+
+```sh
+# 1. Simula sem alterar nada e mostra quanto já existe na memória SQLite
+slime translate -i ./AventuraDoSlime --dry-run
+
+# 2. Traduz do japonês para português (incremental por padrão)
+slime translate -i ./AventuraDoSlime --service google -s ja -d pt
+```
+
+## 3. Flags mais úteis
+
+| Flag | O que faz | Padrão |
+| :--- | :--- | :--- |
+| `--service` | Escolhe o provedor: `google`, `deepl` ou `ollama` | `google` |
+| `--dry-run` | Mostra engine, arquivos e hits de cache sem modificar nada | `false` |
+| `--memory-only` | Reaplica traduções do SQLite 100% offline | `false` |
+| `--switch-engine` | Troca o provedor preservando entradas `reviewed` e `locked` | `false` |
+| `--json` | Emite eventos estruturados em JSON Lines para scripts | `false` |
+
+## 4. Verifique a integridade
+
+Depois da tradução, você pode auditar os arquivos gerados comparando com o backup original:
+
+```sh
+slime verify ./AventuraDoSlime --original ./AventuraDoSlime-ja
+```
