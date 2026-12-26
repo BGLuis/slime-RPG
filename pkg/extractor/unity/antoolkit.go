@@ -219,7 +219,7 @@ func ExtractTranslationJSON(dataDir string, langID int) ([]byte, error) {
 		baseParsed = append(baseParsed, sf)
 		baseIndex[strings.ToLower(filepath.Base(fp))] = sf
 	}
-	col.processFiles(baseParsed, baseIndex)
+	col.processBaseFiles(baseParsed, baseIndex)
 
 	bundlePaths, _ := filepath.Glob(filepath.Join(dataDir, "StreamingAssets", "aa", "*", "*.bundle"))
 	for _, bp := range bundlePaths {
@@ -249,7 +249,7 @@ func ExtractTranslationJSON(dataDir string, langID int) ([]byte, error) {
 			bIndex[strings.ToLower(filepath.Base(ent.Path))] = sf
 		}
 		if len(bFiles) > 0 {
-			col.processFiles(bFiles, bIndex)
+			col.processBundle(bFiles, bIndex)
 		}
 	}
 
