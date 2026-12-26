@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -44,16 +45,50 @@ func validateStaticInternal(ctx context.Context, gameDir, originalDir string) (*
 		return report, "", nil
 	}
 
-	origWebRoot := ""
-	if resolvedOrig != "" {
-		origWebRoot = findWebRoot(resolvedOrig)
-	}
+	orig := newOriginals(gameDir, resolvedOrig)
 
 	assets := NewAssetIndex(webRoot)
-	validateRPGDataDir(ctx, webRoot, origWebRoot, report)
+	validateRPGDataDir(ctx, webRoot, orig, report)
 	validateRPGCSVFiles(ctx, webRoot, report)
-	validatePluginsJS(webRoot, origWebRoot, assets, report)
+	validatePluginsJS(webRoot, orig, assets, report)
 	return report, webRoot, nil
+}
+
+// originals acha o original de cada arquivo da raiz web do jogo.
+type originals struct {
+	webRoot   string // raiz web do backup; "" sem backup
+	backupDir string
+	gameDir   string
+	webDir    string // raiz web, relativa a gameDir
+	files     map[string]metadata.File
+}
+
+func newOriginals(gameDir, backupDir string) originals {
+	if backupDir == "" {
+		return originals{}
+	}
+	o := originals{webRoot: findWebRoot(backupDir), backupDir: backupDir, gameDir: gameDir}
+	webDir, err := filepath.Rel(gameDir, findWebRoot(gameDir))
+	if meta := metadata.Load(gameDir); meta != nil && err == nil {
+		o.webDir, o.files = filepath.ToSlash(webDir), meta.Files
+	}
+	return o
+}
+
+// path devolve de que arquivo saiu rel, que é relativo à raiz web. O jogo pode ter sido
+// atualizado depois do backup, e comparado com a versão antiga o novo pareceria quebrado.
+func (o originals) path(rel string) string {
+	inGame := path.Join(o.webDir, rel)
+	if entry, ok := o.files[inGame]; ok {
+		current := filepath.Join(o.gameDir, filepath.FromSlash(inGame))
+		if entry.Status == metadata.StatusUnchanged && metadata.SHA256File(current) == entry.TranslatedSHA256 {
+			return current
+		}
+		if original := metadata.OriginalPath(o.backupDir, inGame, entry); original != "" {
+			return original
+		}
+	}
+	return filepath.Join(o.webRoot, filepath.FromSlash(rel))
 }
 
 func resolveOriginalDir(gameDir, explicit string) string {

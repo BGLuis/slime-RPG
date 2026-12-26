@@ -38,11 +38,11 @@ func hasNewErrorIssues(issues []Issue, baseline map[string]bool) bool {
 // culpado) para isolar erros que só aparecem durante o boot headless. Com ctx cancelado
 // todo teste falha: a busca para, os arquivos em teste voltam ao conteúdo recebido e os
 // culpados já confirmados ficam com o original.
-func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot string, opts Options, candidateFiles []string, emit func(string)) []HealAction {
+func healRuntimeByBisect(ctx context.Context, gameDir, webRoot string, orig originals, opts Options, candidateFiles []string, emit func(string)) []HealAction {
 	if emit == nil {
 		emit = func(string) {}
 	}
-	candidates := collectChangedCandidates(webRoot, origWebRoot, candidateFiles)
+	candidates := collectChangedCandidates(webRoot, orig.webRoot, candidateFiles)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -55,7 +55,7 @@ func healRuntimeByBisect(ctx context.Context, gameDir, webRoot, origWebRoot stri
 	files := make([]pair, 0, len(candidates))
 	for _, rel := range candidates {
 		c, err1 := os.ReadFile(filepath.Join(webRoot, filepath.FromSlash(rel)))
-		o, err2 := os.ReadFile(filepath.Join(origWebRoot, filepath.FromSlash(rel)))
+		o, err2 := os.ReadFile(orig.path(rel))
 		if err1 == nil && err2 == nil && !bytes.Equal(c, o) {
 			files = append(files, pair{rel: rel, cur: c, orig: o})
 		}

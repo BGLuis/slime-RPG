@@ -32,9 +32,11 @@ var (
 	ErrReviewRejected    = i18n.NewError("err_review_rejected")
 	ErrCorrectionRefused = i18n.NewError("ui_review_format")
 	ErrEmptyCorrection   = i18n.NewError("ui_review_empty")
+	ErrNameTaken         = i18n.NewError("ui_review_name_taken")
 	ErrGameNotWritten    = i18n.NewError("ui_review_not_written")
 	ErrWriteCancelled    = i18n.NewError("err_write_cancelled")
 	ErrNeedsFullRun      = i18n.NewError("err_needs_full_run")
+	ErrGameUpdated       = i18n.NewError("err_game_updated")
 	ErrContainerOutput   = i18n.NewError("err_container_output")
 )
 
@@ -113,6 +115,7 @@ func (j *Job) Estimate(ctx context.Context) (*event.EstimateEvent, error) {
 	}
 	defer plan.Close()
 	backupDir := j.backupDirFor(plan)
+	takeUpdatedContainers(plan, plan.Root)
 	files := plan.Files
 	if j.cfg.Incremental {
 		files = j.incrementalFiles(plan, plan.Root, backupDir)
@@ -229,6 +232,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	j.backupPath = backupDir
 	j.mu.Unlock()
 
+	takeUpdatedContainers(plan, ws.OutputDir())
 	files := plan.Files
 	if j.cfg.Incremental {
 		files = j.incrementalFiles(plan, ws.OutputDir(), backupDir)
@@ -251,6 +255,10 @@ func (j *Job) Run(ctx context.Context) (err error) {
 
 	j.setPhase(event.PhaseCommitting, i18n.T("job_preparing"))
 	statuses := j.inject(ws, extracted, translations, cached)
+	sources, err := keepSources(ws, backupDir, extracted, statuses)
+	if err != nil {
+		return i18n.NewError("err_keep_original", err)
+	}
 	shared, sharedErr := j.skippedWithSameText(ctx, ws, plan, backupDir, extracted)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -277,7 +285,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	releaseMetadata()
 	if err != nil {
 		if len(committed) > 0 {
-			j.recordInterrupted(ws, plan, det, backupDir, statuses, extracted, committed)
+			j.recordInterrupted(ws, plan, det, backupDir, statuses, sources, committed)
 		}
 		return i18n.NewError("err_commit", err)
 	}
@@ -285,7 +293,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	j.keepShared(shared, sharedErr)
 
 	j.setPhase(event.PhaseCommitting, i18n.T("job_metadata"))
-	j.recordMetadata(ws, plan, det, backupDir, statuses)
+	j.recordMetadata(ws, plan, det, backupDir, statuses, sources)
 
 	if err := j.validateRuntime(ctx, ws, plan, det, backupDir, files, statuses); err != nil {
 		return err

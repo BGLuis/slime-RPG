@@ -42,6 +42,9 @@ func (j *Job) ApplyCorrection(segmentID, newTarget string, locked bool) error {
 	if f, ok := j.format.(formats.Accepter); ok && !f.Accepts(seg.Source(), newTarget) {
 		return ErrCorrectionRefused
 	}
+	if j.keyTaken(seg.Source(), newTarget) {
+		return ErrNameTaken
+	}
 	if j.mem != nil {
 		if err := j.storeCorrection(seg.Source(), newTarget, locked); err != nil {
 			return i18n.NewError("review_err_memory", err)
@@ -61,6 +64,26 @@ func (j *Job) ApplyCorrection(segmentID, newTarget string, locked bool) error {
 	}
 	j.markPending()
 	return nil
+}
+
+// keyTaken indica se a correção daria a uma chave de algum arquivo o nome de outra.
+// Exige j.mu.
+func (j *Job) keyTaken(source, target string) bool {
+	namer, ok := j.format.(formats.KeyNamer)
+	if !ok {
+		return false
+	}
+	current := make(map[string]string)
+	for _, s := range j.segments {
+		current[s.Source()] = s.Target()
+	}
+	return slices.ContainsFunc(slices.Concat(j.originals, j.shared), func(f *extractedFile) bool {
+		segs := make([]*model.Segment, len(f.segments))
+		for i, s := range f.segments {
+			segs[i] = s.WithTarget(cmp.Or(current[s.Source()], s.Target()))
+		}
+		return namer.KeyTaken(f.data, segs, source, target)
+	})
 }
 
 // markPending marca como parciais, no metadado, os arquivos com correção que
@@ -211,6 +234,14 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 		previous[rel] = data
 	}
 	if meta := metadata.Load(ws.OutputDir()); meta != nil {
+		for _, rel := range plan.Containers() {
+			hash, ok := meta.Containers[rel]
+			if ok && metadata.SHA256File(filepath.Join(ws.InputDir(), filepath.FromSlash(rel))) != hash {
+				// O jogo foi atualizado com a revisão aberta: as cópias soltas são da versão
+				// anterior, e refazer o contêiner com elas apagaria a atualização.
+				return 0, ErrGameUpdated
+			}
+		}
 		for _, rel := range rels {
 			onDisk := metadata.SHA256File(ws.OutputPath(filepath.FromSlash(rel)))
 			j.recheck = j.recheck || onDisk != meta.Files[rel].TranslatedSHA256
@@ -246,7 +277,7 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 		j.mu.Unlock()
 		return 0, i18n.NewError("review_err_commit", err)
 	}
-	j.recordMetadata(ws, plan, det, backupDir, statuses)
+	j.recordMetadata(ws, plan, det, backupDir, statuses, nil)
 
 	var checkErr error
 	if j.cfg.ValidateRuntime || j.recheck {
@@ -265,7 +296,7 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 			// O que a verificação já consertou em outros arquivos fica no jogo.
 			maps.DeleteFunc(statuses, func(rel, _ string) bool { return slices.Contains(rels, rel) })
 			if len(statuses) > 0 {
-				j.recordMetadata(ws, plan, det, backupDir, statuses)
+				j.recordMetadata(ws, plan, det, backupDir, statuses, nil)
 			}
 			return 0, ErrWriteCancelled
 		}
@@ -415,7 +446,7 @@ func (j *Job) skippedWithSameText(ctx context.Context, ws *workspace.Workspace, 
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			data, err := skippedOriginal(backupDir, f)
+			data, err := skippedOriginal(backupDir, f, meta.Files[f.Rel])
 			if err != nil {
 				refused.Store(true)
 				return
@@ -526,10 +557,10 @@ func (j *Job) refreshShared(ws *workspace.Workspace, written func(rel string) bo
 
 // skippedOriginal lê o original de um arquivo que a execução incremental pulou. Sem
 // backup, um arquivo solto já traduzido não tem mais original.
-func skippedOriginal(backupDir string, f formats.File) ([]byte, error) {
+func skippedOriginal(backupDir string, f formats.File, entry metadata.File) ([]byte, error) {
 	if backupDir != "" {
-		if data, err := os.ReadFile(filepath.Join(backupDir, filepath.FromSlash(f.Rel))); err == nil {
-			return data, nil
+		if path := metadata.OriginalPath(backupDir, f.Rel, entry); path != "" {
+			return os.ReadFile(path)
 		}
 	}
 	if f.Read != nil {
@@ -609,6 +640,9 @@ func recordReplaced(ws *workspace.Workspace, committed []string) {
 		if entry, ok := meta.Files[rel]; ok {
 			entry.TranslatedSHA256 = metadata.SHA256File(ws.OutputPath(path))
 			meta.Files[rel] = entry
+		}
+		if _, ok := meta.Containers[rel]; ok {
+			meta.Containers[rel] = metadata.SHA256File(ws.OutputPath(path))
 		}
 	}
 	_, _ = metadata.Save(ws.OutputDir(), meta)

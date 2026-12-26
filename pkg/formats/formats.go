@@ -44,6 +44,9 @@ type File struct {
 	// Read, quando definido, lê o conteúdo de um arquivo que só existe dentro de
 	// um contêiner (ex.: .wolf) e não na pasta do jogo.
 	Read func() ([]byte, error)
+	// Updated indica que o contêiner do arquivo mudou desde a última tradução: vale o
+	// que está nele, e não a cópia solta.
+	Updated bool
 	// Unread, quando definido, devolve as classes do jogo que o último Read não
 	// conseguiu ler.
 	Unread func() []string
@@ -59,6 +62,13 @@ type Rewriter interface {
 // tradução que quebraria o jogo.
 type Accepter interface {
 	Accepts(source, target string) bool
+}
+
+// KeyNamer é implementado pelos formatos que traduzem chaves de objeto. KeyTaken
+// indica se traduzir source por target daria a uma chave do arquivo o nome de outra do
+// mesmo objeto, dados os segmentos dele: o Inject deixa essas chaves no original.
+type KeyNamer interface {
+	KeyTaken(data []byte, segs []*model.Segment, source, target string) bool
 }
 
 // EngineFor devolve a engine que representa o extrator forçado (-e). O RPG Maker

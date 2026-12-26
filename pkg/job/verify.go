@@ -57,7 +57,7 @@ func (j *Job) postCheck(ctx context.Context, ws *workspace.Workspace, plan *form
 		}
 	}
 	if len(reverted) > 0 {
-		j.recordMetadata(ws, plan, det, backupDir, statuses)
+		j.recordMetadata(ws, plan, det, backupDir, statuses, nil)
 	}
 	if err != nil {
 		return nil, nil, err

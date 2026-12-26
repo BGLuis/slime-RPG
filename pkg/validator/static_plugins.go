@@ -15,7 +15,7 @@ var nonAssetKeywords = map[string]bool{
 	"true": true, "false": true, "null": true, "none": true, "auto": true, "default": true,
 }
 
-func validatePluginsJS(webRoot, origWebRoot string, assets *AssetIndex, report *Report) {
+func validatePluginsJS(webRoot string, orig originals, assets *AssetIndex, report *Report) {
 	rel := "js/plugins.js"
 	curPath := filepath.Join(webRoot, "js", "plugins.js")
 	curRaw, err := os.ReadFile(curPath)
@@ -35,8 +35,8 @@ func validatePluginsJS(webRoot, origWebRoot string, assets *AssetIndex, report *
 
 	var origPlugins []map[string]any
 	origByName := make(map[string]map[string]any)
-	if origWebRoot != "" {
-		if origRaw, err := os.ReadFile(filepath.Join(origWebRoot, "js", "plugins.js")); err == nil {
+	if orig.webRoot != "" {
+		if origRaw, err := os.ReadFile(orig.path(rel)); err == nil {
 			if parsed, err := parsePluginsArray(origRaw); err == nil {
 				origPlugins = parsed
 				for _, p := range origPlugins {

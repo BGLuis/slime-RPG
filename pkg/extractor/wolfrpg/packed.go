@@ -113,6 +113,30 @@ func (p *Packed) Close() {
 // Len é o número de arquivos dentro dos contêineres.
 func (p *Packed) Len() int { return len(p.files) }
 
+// Containers lista os contêineres abertos, relativos à raiz do jogo.
+func (p *Packed) Containers() []string {
+	rels := make([]string, len(p.archives))
+	for i, a := range p.archives {
+		rels[i] = a.rel
+	}
+	return rels
+}
+
+// ReadersOf devolve, para cada arquivo do contêiner, a leitura do que está nele: Read
+// só alcança o primeiro dos contêineres que têm o mesmo arquivo.
+func (p *Packed) ReadersOf(container string) map[string]func() ([]byte, error) {
+	readers := make(map[string]func() ([]byte, error))
+	for _, a := range p.archives {
+		if a.rel != container {
+			continue
+		}
+		for _, e := range a.Entries {
+			readers[path.Join(a.base, filepath.ToSlash(e.Path))] = func() ([]byte, error) { return a.Read(e) }
+		}
+	}
+	return readers
+}
+
 // Pending lista os arquivos que existem só dentro dos contêineres: os que já
 // têm uma versão solta na pasta do jogo são lidos dela.
 func (p *Packed) Pending() []string {
@@ -137,11 +161,11 @@ func (p *Packed) Read(rel string) ([]byte, error) {
 
 // Rebuild regrava em overlayDir (que espelha a raiz do jogo) cada contêiner
 // cujo conteúdo difere dos arquivos soltos: os traduzidos em overlayDir e, na
-// falta deles, os que já estão na pasta do jogo. Enquanto o contêiner existe o
-// motor lê dele e ignora o arquivo solto ao lado; no editor Pro, nem sem o
-// contêiner ele aceita os arquivos de dados soltos. Contêineres que dxa não
-// sabe regravar ficam como estão.
-func (p *Packed) Rebuild(overlayDir string) error {
+// falta deles, os que já estão em outputDir ou na pasta do jogo. Enquanto o
+// contêiner existe o motor lê dele e ignora o arquivo solto ao lado; no editor
+// Pro, nem sem o contêiner ele aceita os arquivos de dados soltos. Contêineres
+// que dxa não sabe regravar ficam como estão.
+func (p *Packed) Rebuild(overlayDir, outputDir string) error {
 	for _, a := range p.archives {
 		if !a.Rewritable() {
 			continue
@@ -150,8 +174,10 @@ func (p *Packed) Rebuild(overlayDir string) error {
 		for _, e := range a.Entries {
 			rel := filepath.FromSlash(path.Join(a.base, e.Path))
 			data, err := os.ReadFile(filepath.Join(overlayDir, rel))
-			if err != nil {
-				data, err = os.ReadFile(filepath.Join(p.root, rel))
+			for _, dir := range []string{outputDir, p.root} {
+				if err != nil {
+					data, err = os.ReadFile(filepath.Join(dir, rel))
+				}
 			}
 			if err != nil {
 				continue
@@ -184,18 +210,25 @@ func (p *Packed) Rebuild(overlayDir string) error {
 }
 
 // Repack grava em outPath um único Data.wolf com o conteúdo de dataDir (relativo
-// à raiz do jogo): o que está nos contêineres, sobreposto pelos arquivos soltos
-// e, por último, pelos traduzidos em overlayDir (que espelha a raiz do jogo).
-// Os próprios contêineres (.wolf, .wolf.bak) não entram.
-func (p *Packed) Repack(dataDir, overlayDir, outPath string) error {
+// à raiz do jogo): o que está nos contêineres, sobreposto pelos arquivos soltos,
+// pelos que uma execução anterior gravou em outputDir e, por último, pelos
+// traduzidos em overlayDir (que espelha a raiz do jogo).
+// Os próprios contêineres (.wolf, .wolf.bak) não entram, e o Data.wolf de uma
+// execução anterior só vale para o que nenhum outro tem: a atualização do jogo troca
+// os outros.
+func (p *Packed) Repack(dataDir, overlayDir, outputDir, outPath string) error {
 	prefix := ""
 	if dataDir != "" {
 		prefix = filepath.ToSlash(dataDir) + "/"
 	}
 	sources := map[string]func() ([]byte, error){}
-	for rel := range p.files {
-		if inner, ok := strings.CutPrefix(rel, prefix); ok {
-			sources[inner] = func() ([]byte, error) { return p.Read(rel) }
+	generated := prefix + "Data.wolf"
+	others := slices.DeleteFunc(p.Containers(), func(rel string) bool { return rel == generated })
+	for _, container := range append([]string{generated}, others...) {
+		for rel, read := range p.ReadersOf(container) {
+			if inner, ok := strings.CutPrefix(rel, prefix); ok {
+				sources[inner] = read
+			}
 		}
 	}
 	add := func(base string) {
@@ -222,6 +255,7 @@ func (p *Packed) Repack(dataDir, overlayDir, outPath string) error {
 		})
 	}
 	add(p.root)
+	add(outputDir)
 	add(overlayDir)
 
 	files := make([]dxa.File, 0, len(sources))

@@ -62,8 +62,8 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 	}
 
 	webRoot := findWebRoot(gameDir)
-	origWebRoot := findWebRoot(origDir)
-	if webRoot == "" || origWebRoot == "" {
+	orig := newOriginals(gameDir, origDir)
+	if webRoot == "" || orig.webRoot == "" {
 		return res, nil
 	}
 
@@ -85,7 +85,7 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 	}
 
 	// 1. Correção cirúrgica pelos problemas estáticos já localizados.
-	record(healStaticIssues(webRoot, origWebRoot, rep.Issues, emit))
+	record(healStaticIssues(webRoot, orig, rep.Issues, emit))
 
 	// Revalida após cura estática.
 	rep, err = Validate(ctx, gameDir, opts)
@@ -112,7 +112,7 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 			}
 			candidates = append(candidates, rel)
 		}
-		record(healRuntimeByBisect(ctx, gameDir, webRoot, origWebRoot, opts, candidates, emit))
+		record(healRuntimeByBisect(ctx, gameDir, webRoot, orig, opts, candidates, emit))
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
@@ -130,7 +130,7 @@ func Heal(ctx context.Context, gameDir string, opts Options, candidateFiles []st
 	return res, nil
 }
 
-func healStaticIssues(webRoot, origWebRoot string, issues []Issue, emit func(string)) []HealAction {
+func healStaticIssues(webRoot string, orig originals, issues []Issue, emit func(string)) []HealAction {
 	var actions []HealAction
 	byFile := make(map[string][]Issue)
 	for _, it := range issues {
@@ -143,13 +143,12 @@ func healStaticIssues(webRoot, origWebRoot string, issues []Issue, emit func(str
 
 	for rel, fileIssues := range byFile {
 		curPath := filepath.Join(webRoot, filepath.FromSlash(rel))
-		origPath := filepath.Join(origWebRoot, filepath.FromSlash(rel))
-		origData, err := os.ReadFile(origPath)
+		origData, err := os.ReadFile(orig.path(rel))
 		if err != nil {
 			continue
 		}
 		curData, err := os.ReadFile(curPath)
-		if err != nil {
+		if err != nil || bytes.Equal(curData, origData) {
 			continue
 		}
 

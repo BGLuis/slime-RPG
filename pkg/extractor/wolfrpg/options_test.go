@@ -159,7 +159,7 @@ func TestRepackMergesArchiveLooseAndTranslatedFiles(t *testing.T) {
 	}
 	defer packed.Close()
 	out := filepath.Join(overlay, "Data", "Data.wolf")
-	if err := packed.Repack("Data", overlay, out); err != nil {
+	if err := packed.Repack("Data", overlay, root, out); err != nil {
 		t.Fatal(err)
 	}
 
@@ -293,7 +293,7 @@ func TestRebuildPutsTranslatedFilesBackInsideTheirProContainer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := packed.Rebuild(overlay); err != nil {
+	if err := packed.Rebuild(overlay, root); err != nil {
 		t.Fatal(err)
 	}
 
@@ -321,6 +321,31 @@ func TestRebuildPutsTranslatedFilesBackInsideTheirProContainer(t *testing.T) {
 	for _, untouched := range []string{"Outros.wolf", "MapData.wolf"} {
 		if _, err := os.Stat(filepath.Join(overlay, "Data", untouched)); err == nil {
 			t.Errorf("%s não deveria ser regravado: já igual aos soltos ou em formato que o motor não foi visto aceitar", untouched)
+		}
+	}
+
+	// Numa saída separada, a tradução anterior está nela, e não na pasta do jogo.
+	output, overlay := t.TempDir(), t.TempDir()
+	for path, content := range map[string][]byte{
+		filepath.Join(output, "Data", "BasicData", "DataBase.dat"): []byte("banco na saída"),
+		filepath.Join(overlay, "Data", "Game.wolf"):                fixture("Game.wolf"),
+	} {
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := packed.Rebuild(overlay, output); err != nil {
+		t.Fatal(err)
+	}
+	b, err := dxa.Open(filepath.Join(overlay, "Data", "BasicData.wolf"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, e := range b.Entries {
+		if data, _ := b.Read(e); e.Path == "DataBase.dat" && string(data) != "banco na saída" {
+			t.Errorf("a tradução que já estava na saída deveria entrar no contêiner: %q", data)
 		}
 	}
 }
