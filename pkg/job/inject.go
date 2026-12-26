@@ -2,8 +2,11 @@ package job
 
 import (
 	"cmp"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,9 +205,92 @@ func writeProcess(ws *workspace.Workspace, rel string, data []byte) error {
 // recordMetadata grava .slime/meta.json cruzando original e tradução. Uma falha
 // aqui nunca invalida a tradução já gravada.
 func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string) {
-	translatedDir := ws.OutputDir()
-	previous := metadata.Load(translatedDir)
+	previous := metadata.Load(ws.OutputDir())
+	j.saveMetadata(ws, j.buildMetadata(ws, plan, det, backupDir, statuses, previous))
+}
 
+// recordInterrupted registra uma gravação que parou no meio. Sem o hash novo, a
+// próxima execução tomaria os arquivos já trocados por editados à mão e leria a
+// tradução como original. Os demais ficam como estavam, e tudo o que esta execução
+// ia gravar fica parcial: a próxima incremental refaz os arquivos juntos.
+func (j *Job) recordInterrupted(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string, extracted []*extractedFile, committed []string) {
+	previous := metadata.Load(ws.OutputDir())
+	meta := j.buildMetadata(ws, plan, det, backupDir, statuses, previous)
+	now := meta.Files
+	meta.Files = make(map[string]metadata.File)
+	if previous != nil {
+		maps.Copy(meta.Files, previous.Files)
+	}
+	source := make(map[string][]byte)
+	for _, f := range extracted {
+		source[f.file.Rel] = f.data
+	}
+	onlyInGame := make(map[string]bool)
+	for _, path := range committed {
+		rel := filepath.ToSlash(path)
+		entry, ok := now[rel]
+		if !ok {
+			continue
+		}
+		// O backup não tem o texto de um arquivo editado à mão ou atualizado depois
+		// dele: refeito a partir do backup, o arquivo perderia esse texto. Uma tradução
+		// anterior do próprio Slime (execução sem backup) não tem o que perder; o hash de
+		// um arquivo sem tradução é o do jogo, e não o dela.
+		read := fmt.Sprintf("%x", sha256.Sum256(source[rel]))
+		old := meta.Files[rel]
+		ours := old.Status != metadata.StatusUnchanged && read == old.TranslatedSHA256
+		if ws.IsInPlace() && entry.OriginalSHA256 != nil && read != *entry.OriginalSHA256 && !ours {
+			onlyInGame[rel] = true
+			continue
+		}
+		meta.Files[rel] = entry
+	}
+	redo := hasOriginals(ws, backupDir)
+	for rel, status := range statuses {
+		if status == metadata.StatusUnchanged || onlyInGame[rel] {
+			continue
+		}
+		entry, known := meta.Files[rel]
+		// Fora do metadado, um arquivo conta como novo e é lido do próprio jogo; mas,
+		// sem os originais, ninguém aponta os arquivos novos.
+		if known == redo {
+			entry.Status = metadata.StatusPartial
+			meta.Files[rel] = entry
+		}
+	}
+	j.saveMetadata(ws, meta)
+}
+
+const reserveName = ".slime-reserve.tmp"
+
+// reserveMetadata ocupa, na pasta traduzida, o espaço que o metadado vai precisar:
+// com o disco cheio, recordInterrupted não teria onde gravar. release o devolve.
+func reserveMetadata(ws *workspace.Workspace, statuses map[string]string) (release func()) {
+	size := 4096
+	if info, err := os.Stat(metadata.Path(ws.OutputDir())); err == nil {
+		size += int(info.Size())
+	}
+	for rel := range statuses {
+		size += len(rel) + 300 // dois hashes, o status e os nomes dos campos
+	}
+	data := make([]byte, size)
+	_, _ = rand.Read(data) // zeros não ocupariam espaço num disco com compressão
+	path := filepath.Join(ws.OutputDir(), reserveName)
+	if os.MkdirAll(ws.OutputDir(), 0o755) == nil {
+		_ = os.WriteFile(path, data, 0o644)
+	}
+	return func() { _ = os.Remove(path) }
+}
+
+// hasOriginals diz se uma nova execução ainda acha os originais dos arquivos que
+// esta grava.
+func hasOriginals(ws *workspace.Workspace, backupDir string) bool {
+	return !ws.IsInPlace() || isDir(backupDir)
+}
+
+// buildMetadata monta o metadado do que está agora na pasta traduzida.
+func (j *Job) buildMetadata(ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, statuses map[string]string, previous *metadata.Meta) *metadata.Meta {
+	translatedDir := ws.OutputDir()
 	originalDir := ""
 	switch {
 	case isDir(backupDir):
@@ -217,7 +303,7 @@ func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *d
 		}
 	}
 
-	meta := metadata.Build(translatedDir, originalDir, metadata.BuildOptions{
+	return metadata.Build(translatedDir, originalDir, metadata.BuildOptions{
 		Origin:     metadata.OriginJob,
 		Extractor:  plan.Format.Name(),
 		Translator: j.cfg.ProviderName,
@@ -230,7 +316,10 @@ func (j *Job) recordMetadata(ws *workspace.Workspace, plan *formats.Plan, det *d
 		GameName:   det.GameName,
 		Engine:     string(det.Engine),
 	})
-	path, err := metadata.Save(translatedDir, meta)
+}
+
+func (j *Job) saveMetadata(ws *workspace.Workspace, meta *metadata.Meta) {
+	path, err := metadata.Save(ws.OutputDir(), meta)
 	if err != nil {
 		j.bus.PublishEvent(event.EventPhaseChanged, event.PhaseChangedEvent{
 			Phase:   event.PhaseCommitting,

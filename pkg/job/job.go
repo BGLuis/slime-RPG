@@ -262,8 +262,23 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	}
 
 	plan.Close() // o Windows não substitui um contêiner aberto
+	releaseMetadata := reserveMetadata(ws, statuses)
 	j.setPhase(event.PhaseCommitting, i18n.T("job_writing"))
-	if _, err := ws.Commit(); err != nil {
+	// Com o contêiner no fim, uma gravação que para no meio não deixa nele, como se
+	// fossem originais, as traduções de arquivos soltos que não chegaram ao disco. Sem
+	// cópia dos originais fica a ordem dos nomes: no fim, um contêiner bloqueado pelo
+	// jogo aberto sempre deixaria soltas traduções que a próxima execução leria como
+	// originais.
+	var last func(rel string) bool
+	if hasOriginals(ws, backupDir) {
+		last = func(rel string) bool { return !plan.Includes(rel) }
+	}
+	committed, err := ws.CommitOrdered(last)
+	releaseMetadata()
+	if err != nil {
+		if len(committed) > 0 {
+			j.recordInterrupted(ws, plan, det, backupDir, statuses, extracted, committed)
+		}
 		return i18n.NewError("err_commit", err)
 	}
 	j.keepOriginals(ws, plan, extracted, cached)

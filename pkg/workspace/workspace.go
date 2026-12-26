@@ -174,7 +174,12 @@ func (w *Workspace) EnsureBackup(backupDir string, copyFilter func(rel string) b
 // caminhos relativos gravados. Se a aplicação for interrompida no meio, nenhum
 // arquivo de jogo fica truncado: cada destino é substituído por rename.
 func (w *Workspace) Commit() ([]string, error) {
-	var committed []string
+	return w.CommitOrdered(nil)
+}
+
+// CommitOrdered é Commit deixando para o fim os arquivos aceitos por last.
+func (w *Workspace) CommitOrdered(last func(rel string) bool) ([]string, error) {
+	var rels, final []string
 	err := filepath.WalkDir(w.processDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -187,13 +192,23 @@ func (w *Workspace) Commit() ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if err := AtomicReplace(path, filepath.Join(w.outputDir, rel)); err != nil {
-			return fmt.Errorf("failed to commit file %s: %w", rel, err)
+		if last != nil && last(filepath.ToSlash(rel)) {
+			final = append(final, rel)
+		} else {
+			rels = append(rels, rel)
 		}
-		committed = append(committed, rel)
 		return nil
 	})
-	return committed, err
+	if err != nil {
+		return nil, err
+	}
+	rels = append(rels, final...)
+	for i, rel := range rels {
+		if err := AtomicReplace(filepath.Join(w.processDir, rel), filepath.Join(w.outputDir, rel)); err != nil {
+			return rels[:i], fmt.Errorf("failed to commit file %s: %w", rel, err)
+		}
+	}
+	return rels, nil
 }
 
 // AtomicReplace substitui dst pelo conteúdo de src gravando um arquivo temporário
