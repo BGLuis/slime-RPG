@@ -3,18 +3,18 @@ module github.com/BGLuis/slime-rpg
 go 1.27.3
 
 require (
-	github.com/charmbracelet/bubbletea v1.3.10
-	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/charmbracelet/x/ansi v0.11.9
-	github.com/chromedp/cdproto v0.160.1
-	github.com/chromedp/chromedp v0.24.0
+	github.com/charmbracelet/bubbletea v1.3.11
+	github.com/charmbracelet/lipgloss v1.1.1
+	github.com/charmbracelet/x/ansi v0.12.1
+	github.com/chromedp/cdproto v0.162.0
+	github.com/chromedp/chromedp v0.24.8
 	github.com/dop251/goja v0.0.0-20261122185237-35fdc4b88e39
-	github.com/egoist/mygo v0.7.4
-	github.com/klauspost/compress v1.20.5
+	github.com/egoist/mygo v0.11.1
+	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-isatty v0.0.24
-	golang.org/x/net v0.62.0
-	golang.org/x/text v0.43.0
-	modernc.org/sqlite v1.61.1
+	golang.org/x/net v0.65.0
+	golang.org/x/text v0.45.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -42,7 +42,7 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.3.1 // indirect
 	golang.org/x/image v0.46.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
