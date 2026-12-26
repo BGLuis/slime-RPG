@@ -319,10 +319,11 @@ func TestSelectLocalizationBundleAndIsLocalizationGame(t *testing.T) {
 	}
 }
 
+// SLIME_LOCALIZATION_GAME aponta para a pasta de um Peeping Office Worker real; sem ela o teste é ignorado.
 func TestRealPeepingOfficeWorkerRoundTrip(t *testing.T) {
-	const gameDir = "/mnt/hdd/game/Peeping Office Worker"
-	if _, err := os.Stat(gameDir); err != nil {
-		t.Skip("real game folder not present")
+	gameDir := os.Getenv("SLIME_LOCALIZATION_GAME")
+	if gameDir == "" {
+		t.Skip("defina SLIME_LOCALIZATION_GAME")
 	}
 
 	dataDir, bundles, ok := IsLocalizationGame(gameDir)
