@@ -12,6 +12,7 @@ import (
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/model"
@@ -37,7 +38,7 @@ func (j *Job) ApplyCorrection(segmentID, newTarget string, locked bool) error {
 	}
 	if j.mem != nil {
 		if err := j.storeCorrection(seg.Source(), newTarget, locked); err != nil {
-			return fmt.Errorf("failed to save the correction to the translation memory: %w", err)
+			return i18n.NewError("review_err_memory", err)
 		}
 	}
 
@@ -215,7 +216,7 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 	}
 	if committed, err := ws.Commit(); err != nil {
 		recordReplaced(ws, committed)
-		return 0, fmt.Errorf("failed to commit corrected files: %w", err)
+		return 0, i18n.NewError("review_err_commit", err)
 	}
 	j.recordMetadata(ws, plan, det, backupDir, statuses)
 
@@ -224,7 +225,7 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 		checkErr = j.healCorrections(checkCtx, ws, plan, det, backupDir, rels, statuses)
 		if checkCtx.Err() != nil && errors.Is(checkErr, checkCtx.Err()) {
 			if err := undoWrite(ws, previous); err != nil {
-				return 0, fmt.Errorf("failed to undo the cancelled write: %w", err)
+				return 0, i18n.NewError("review_err_undo", err)
 			}
 			j.mu.Lock()
 			for _, rel := range rels {
@@ -250,16 +251,39 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 			continue
 		}
 		retry = append(retry, f.pending...)
-		problems = append(problems, fmt.Errorf("failed to apply the corrections to %s", f.file.Rel))
+		problems = append(problems, i18n.NewError("review_err_file", f.file.Rel))
 	}
 	if containerErr != nil {
 		retry = pending
-		problems = append(problems, fmt.Errorf("failed to rebuild the game container: %w", containerErr))
+		problems = append(problems, i18n.NewError("review_err_container", containerErr))
 	}
 	if refused := j.syncRefused(files, injected); len(refused) > 0 {
-		problems = append(problems, fmt.Errorf("correction refused, it would break the game: %s", strings.Join(refused, ", ")))
+		problems = append(problems, settledProblem{i18n.NewError("review_err_refused", strings.Join(refused, ", "))})
 	}
-	return written, errors.Join(append(problems, checkErr)...)
+	if checkErr != nil {
+		problems = append(problems, settledProblem{checkErr})
+	}
+	return written, errors.Join(problems...)
+}
+
+// settledProblem é um problema que não deixa a correção pendente.
+type settledProblem struct{ error }
+
+func (p settledProblem) Unwrap() error { return p.error }
+
+// SettledProblems separa, no erro de WriteCorrections, os problemas que não deixam a
+// correção pendente: chamar WriteCorrections de novo pode não os informar.
+func SettledProblems(err error) []error {
+	if p, ok := err.(settledProblem); ok {
+		return []error{p}
+	}
+	var settled []error
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			settled = append(settled, SettledProblems(e)...)
+		}
+	}
+	return settled
 }
 
 // correctedFiles monta, com as traduções atuais da revisão, os arquivos que têm
@@ -333,10 +357,10 @@ func recordReplaced(ws *workspace.Workspace, committed []string) {
 func (j *Job) healCorrections(ctx context.Context, ws *workspace.Workspace, plan *formats.Plan, det *detector.DetectionResult, backupDir string, rels []string, statuses map[string]string) error {
 	reverted, broken, err := j.postCheck(ctx, ws, plan, det, backupDir, rels, statuses)
 	if err != nil {
-		return fmt.Errorf("the corrections were written but not checked: %w", err)
+		return i18n.NewError("review_err_unchecked", err)
 	}
 	if len(reverted) > 0 {
-		err = fmt.Errorf("the post-translation check reverted part of %s", strings.Join(reverted, ", "))
+		err = i18n.NewError("review_err_reverted", strings.Join(reverted, ", "))
 	}
 	return errors.Join(err, broken)
 }

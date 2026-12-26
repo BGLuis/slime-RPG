@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
@@ -38,7 +37,7 @@ func NewProvider(p ProviderParams) (provider.Provider, error) {
 	case "deepl":
 		key := cmp.Or(p.APIKey, os.Getenv("DEEPL_API_KEY"))
 		if key == "" {
-			return nil, errors.New(i18n.T("tui_err_deepl_key"))
+			return nil, i18n.NewError("tui_err_deepl_key")
 		}
 		return deepl.NewDeepLTranslator(key), nil
 	case "ollama":
@@ -50,18 +49,18 @@ func NewProvider(p ProviderParams) (provider.Provider, error) {
 		pm.UsePublicSources()
 		return google.NewGoogleTranslator(pm), nil
 	}
-	return nil, errors.New(i18n.T("err_unknown_translator", p.ID))
+	return nil, i18n.NewError("err_unknown_translator", p.ID)
 }
 
 // OpenMemory abre a Memória de Tradução padrão do usuário.
 func OpenMemory() (*memory.TranslationMemory, error) {
 	path, err := paths.MemoryDBPath()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", i18n.T("tui_err_memory_path"), err)
+		return nil, i18n.NewError("tui_err_memory_path", err)
 	}
 	mem, err := memory.New(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", i18n.T("tui_err_memory_open", path), err)
+		return nil, i18n.NewError("tui_err_memory_open", path, err)
 	}
 	return mem, nil
 }
@@ -73,6 +72,10 @@ func RunErrorText(err error) string {
 		return ""
 	case errors.Is(err, context.Canceled):
 		return i18n.T("tui_run_canceled")
+	case errors.Is(err, job.ErrSameLanguage):
+		return i18n.T("ui_err_same_language")
+	case errors.Is(err, job.ErrNoFiles):
+		return i18n.T("ui_est_no_files")
 	case errors.Is(err, job.ErrRateLimited):
 		return i18n.T("tui_run_rate_limited")
 	case errors.Is(err, job.ErrProxiesLimited):

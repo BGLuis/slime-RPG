@@ -47,6 +47,11 @@ type Config struct {
 	// tradução e antes de gravar no jogo. Retornar false aborta sem gravar nada.
 	Review func(processDir string) bool `json:"-"`
 
+	// RequireFiles faz Run falhar com ErrNoFiles, antes de tocar no jogo, quando o
+	// extrator não acha nenhum arquivo. Um jogo sem mudanças no modo incremental
+	// tem arquivos e não conta.
+	RequireFiles bool `json:"-"`
+
 	// ValidateRuntime executa um smoke test headless após gravar a tradução (MV/MZ).
 	ValidateRuntime bool `json:"validate_runtime,omitempty"`
 	// SceneTour exercita carregamento de mapas e cenas comuns durante ValidateRuntime.

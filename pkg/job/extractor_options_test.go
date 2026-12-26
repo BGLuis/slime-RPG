@@ -2,6 +2,7 @@ package job
 
 import (
 	"github.com/BGLuis/slime-rpg/pkg/formats"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,3 +133,25 @@ func TestExtractorSchemaKeysAreAccepted(t *testing.T) {
 }
 
 func validateKnown(key string) error { return formats.ValidateOptions(map[string]string{key: ""}) }
+
+// Um texto fora das tabelas ficaria em português na interface em inglês.
+func TestSchemaTextsFollowTheInterfaceLanguage(t *testing.T) {
+	lang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(lang) })
+	schemas := func(l i18n.Lang) (fields []ConfigSchemaField) {
+		i18n.Set(l)
+		for _, name := range []string{"csv", "json", "godot", "wolfrpg", "antoolkit", "unityloc"} {
+			fields = append(fields, ExtractorSchema(name).Fields...)
+		}
+		return append(fields, ProviderSchema("deepl").Fields...)
+	}
+	pt, en := schemas(i18n.PT), schemas(i18n.EN)
+	for i := range pt {
+		if pt[i].Label == en[i].Label || pt[i].Help == en[i].Help {
+			t.Errorf("%s não muda com o idioma: %q, %q", pt[i].Key, en[i].Label, en[i].Help)
+		}
+	}
+	if pt[0].Label != "Colunas a traduzir" || en[0].Label != "Columns to translate" {
+		t.Errorf("rótulos = %q e %q", pt[0].Label, en[0].Label)
+	}
+}

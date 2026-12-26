@@ -1,6 +1,7 @@
 package native
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -31,8 +32,9 @@ func newTheme() *ui.Theme {
 func (a *app) view(c *ui.Context) {
 	c.SetTheme(slimeTheme)
 	t := c.Theme()
+	// Da janela, e não de root: um seletor aberto recebe o Esc antes e só se fecha.
+	c.OnShortcut(0, ui.KeyEscape, a.back)
 	root := ui.Column(c).Fill().Background(t.Background)
-	root.OnShortcut(0, ui.KeyEscape, a.back)
 	root.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
 		if a.screen == screenConfigure {
 			a.start()
@@ -47,6 +49,8 @@ func (a *app) view(c *ui.Context) {
 			a.configureScreen(c)
 		case screenRun:
 			a.runScreen(c)
+		case screenReview:
+			a.reviewScreen(c)
 		}
 	})
 }
@@ -57,9 +61,18 @@ func (a *app) header(c *ui.Context) {
 		ui.Text(c, "Slime").Bold().FontSize(18).TextColor(t.Accent)
 		for i, key := range []string{"ui_step_game", "ui_step_configure", "ui_step_translate"} {
 			step := ui.Text(c, i18n.T(key)).TextColor(t.TextMuted)
-			if screen(i) == a.screen {
+			if screen(i) == min(a.screen, screenRun) {
 				step.TextColor(t.Text).Bold()
 			}
+		}
+		ui.Spacer(c)
+		names := make([]string, len(i18n.Supported))
+		for i, l := range i18n.Supported {
+			names[i] = i18n.Names[l]
+		}
+		chosen := i18n.Names[i18n.Current()]
+		if ui.Select(c, &chosen, names).Label(i18n.T("ui_label_language")).Width(140).Changed() {
+			a.setLanguage(i18n.Supported[slices.Index(names, chosen)])
 		}
 	})
 }
@@ -74,8 +87,8 @@ func muted(c *ui.Context, s string) ui.Element {
 }
 
 func (a *app) errorLine(c *ui.Context) {
-	if a.errMsg != "" {
-		ui.Text(c, a.errMsg).TextColor(c.Theme().Danger).Selectable()
+	if msg := a.errMsg(); msg != "" {
+		ui.Text(c, msg).TextColor(c.Theme().Danger).Selectable()
 	}
 }
 
@@ -101,6 +114,9 @@ func (a *app) gameScreen(c *ui.Context) {
 			ui.Button(c, i18n.T("ui_browse_folders")).OnClick(a.browse)
 		})
 		muted(c, i18n.T("ui_drop_hint"))
+		if a.detected != nil && !a.detecting {
+			a.extractorSelect(c)
+		}
 		a.errorLine(c)
 		switch {
 		case a.detecting:
@@ -111,14 +127,40 @@ func (a *app) gameScreen(c *ui.Context) {
 		case a.hasGame():
 			card(c).Children(func() {
 				ui.Text(c, a.game.GameName).FontSize(18).Bold()
-				muted(c, i18n.T("tui_cfg_info", a.game.Engine, a.game.DataDir, a.game.FileCount))
+				muted(c, a.gameInfo())
 				ui.Row(c).Children(func() {
 					ui.PrimaryButton(c, i18n.T("ui_use_game")).OnClick(func() {
-						a.screen, a.errMsg = screenConfigure, ""
+						a.screen, a.err = screenConfigure, nil
 					})
 				})
 			})
 		}
+	})
+}
+
+// gameInfo omite a contagem de arquivos quando o extrator escolhido não é o
+// detectado: ela só vale para a engine que a detecção encontrou.
+func (a *app) gameInfo() string {
+	if a.game.Engine != a.detected.Engine {
+		return fmt.Sprintf("%s · %s", a.game.Engine, a.game.DataDir)
+	}
+	return i18n.T("tui_cfg_info", a.game.Engine, a.game.DataDir, a.game.FileCount)
+}
+
+func (a *app) extractorSelect(c *ui.Context) {
+	labels := make([]string, len(extractorIDs))
+	for i, id := range extractorIDs {
+		labels[i] = i18n.T("extractor_" + cmp.Or(id, "auto"))
+	}
+	ui.Column(c).Gap(6).Children(func() {
+		muted(c, i18n.T("ui_label_extractor"))
+		ui.Row(c).Children(func() {
+			chosen := labels[slices.Index(extractorIDs, a.extractor)]
+			if ui.Select(c, &chosen, labels).Label(i18n.T("ui_label_extractor")).Width(360).Changed() {
+				a.setExtractor(extractorIDs[slices.Index(labels, chosen)])
+			}
+		})
+		muted(c, i18n.T("ui_extractor_hint")).FontSize(12)
 	})
 }
 
@@ -161,17 +203,17 @@ func (a *app) field(c *ui.Context, value *string, label, help string) ui.Element
 
 func (a *app) configureScreen(c *ui.Context) {
 	ui.Row(c.Key("configure")).Grow(1).MinHeight(0).Padding(24).Gap(16).AlignItems(ui.Stretch).Children(func() {
-		ui.Scroll(c).Grow(3).Basis(0).Children(func() {
+		ui.Scroll(c).Grow(3).Basis(0).MinWidth(0).Children(func() {
 			card(c).Children(func() { a.options(c) })
 		})
-		card(c).Grow(2).Basis(0).Children(func() { a.estimatePanel(c) })
+		card(c).Grow(2).Basis(0).MinWidth(0).Children(func() { a.estimatePanel(c) })
 	})
 	a.syncEstimate()
 }
 
 func (a *app) options(c *ui.Context) {
 	ui.Text(c, a.game.GameName).FontSize(20).Bold()
-	muted(c, i18n.T("tui_cfg_info", a.game.Engine, a.game.DataDir, a.game.FileCount))
+	muted(c, a.gameInfo())
 
 	ui.Segmented(c, &a.provider, "Google", "DeepL", "Ollama", i18n.T("tui_provider_memory")).Label(i18n.T("ui_label_service"))
 	muted(c, i18n.T(providerHints[a.provider])).FontSize(12)
@@ -220,9 +262,9 @@ func (a *app) estimatePanel(c *ui.Context) {
 			ui.Spinner(c)
 			muted(c, i18n.T("tui_est_calc"))
 		})
-	case a.estimateErr != "":
+	case a.estimateErr != nil:
 		ui.Text(c, i18n.T("tui_est_fail")).TextColor(t.Danger)
-		ui.Text(c, a.estimateErr).Selectable()
+		ui.Text(c, session.RunErrorText(a.estimateErr)).Selectable()
 	case e != nil:
 		cached := fraction(e.SegmentsCached, e.SegmentsTotal)
 		ui.Text(c, fmt.Sprint(max(e.SegmentsTotal-e.SegmentsCached, 0))).FontSize(36).Bold().TextColor(t.Accent)
@@ -230,11 +272,17 @@ func (a *app) estimatePanel(c *ui.Context) {
 		ui.Progress(c, cached).Label(i18n.T("tui_est_title"))
 		muted(c, i18n.T("ui_est_cache", e.SegmentsCached, e.SegmentsTotal, int(cached*100)))
 		pair(c, i18n.T("ui_stat_files"), i18n.T("ui_files_of", e.FilesToProcess, e.FilesTotal))
+		if e.EstimatedDuration > 0 {
+			pair(c, i18n.T("ui_stat_time"), "~ "+e.EstimatedDuration.Round(time.Second).String())
+		}
+		if a.noFiles() {
+			ui.Text(c, i18n.T("ui_est_no_files")).TextColor(t.Warning)
+		}
 		pair(c, i18n.T("ui_stat_backup"), e.BackupPath)
 	}
 	ui.Spacer(c)
 	a.errorLine(c)
-	ui.PrimaryButton(c, i18n.T("ui_btn_translate")).OnClick(a.start)
+	ui.PrimaryButton(c, i18n.T("ui_btn_translate")).Disabled(a.noFiles()).OnClick(a.start)
 	ui.Button(c, i18n.T("gui_back")).OnClick(a.back)
 }
 
@@ -321,13 +369,17 @@ func (a *app) result(c *ui.Context) {
 	if s.BackupPath != "" {
 		pair(c, i18n.T("tui_where_backup"), s.BackupPath)
 	}
+	a.writeNotice(c)
 	ui.Row(c).Gap(8).Children(func() {
 		ui.PrimaryButton(c, i18n.T("ui_btn_open_game")).OnClick(func() { a.openInFileManager(a.game.DataDir) })
 		if s.BackupPath != "" {
 			ui.Button(c, i18n.T("gui_open_backup")).OnClick(func() { a.openInFileManager(s.BackupPath) })
 		}
-		ui.Button(c, i18n.T("gui_back")).OnClick(a.back)
-		ui.Button(c, i18n.T("ui_btn_new_game")).OnClick(a.newGame)
+		if a.reviewable {
+			ui.Button(c, i18n.T("ui_review_title")).Disabled(a.writing).OnClick(a.openReview)
+		}
+		ui.Button(c, i18n.T("gui_back")).Disabled(a.writing).OnClick(a.back)
+		ui.Button(c, i18n.T("ui_btn_new_game")).Disabled(a.writing).OnClick(a.newGame)
 	})
 }
 

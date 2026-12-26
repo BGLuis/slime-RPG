@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/engine"
 	"github.com/BGLuis/slime-rpg/pkg/event"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
@@ -25,6 +26,7 @@ var (
 	ErrNoGameSelected    = errors.New("no game path specified")
 	ErrSameLanguage      = errors.New("source and target languages must differ")
 	ErrNoProvider        = errors.New("a translation provider is required unless memory-only mode is enabled")
+	ErrNoFiles           = errors.New("the extractor found no file to translate in the game")
 	ErrRateLimited       = errors.New("provider rate limit reached: enable the proxy pool or use a VPN and run again")
 	ErrProxiesLimited    = errors.New("provider rate limit reached even with the proxy pool: wait or use a VPN and run again")
 	ErrReviewRejected    = errors.New("translation rejected during manual review: no files were written")
@@ -121,13 +123,15 @@ func (j *Job) Estimate(ctx context.Context) (*event.EstimateEvent, error) {
 	}
 
 	cached := 0
-	uncachedChars := 0
+	var uncached []string
+	seen := make(map[string]bool)
 	hits := j.lookup(ctx, sources)
 	for _, src := range sources {
 		if _, ok := hits[src]; ok {
 			cached++
-		} else {
-			uncachedChars += len([]rune(src))
+		} else if !seen[src] {
+			seen[src] = true
+			uncached = append(uncached, src)
 		}
 	}
 
@@ -142,20 +146,20 @@ func (j *Job) Estimate(ctx context.Context) (*event.EstimateEvent, error) {
 		FilesToProcess:    len(files),
 		SegmentsTotal:     len(sources),
 		SegmentsCached:    cached,
-		EstimatedDuration: j.estimateDuration(uncachedChars),
+		EstimatedDuration: j.estimateDuration(uncached),
 		BackupPath:        backupDir,
 	}
 	j.bus.PublishEvent(event.EventEstimate, *est)
 	return est, nil
 }
 
-// estimateDuration supõe ~1,5s por lote cheio, dividido pela concorrência do provedor.
-func (j *Job) estimateDuration(chars int) time.Duration {
-	if chars == 0 || j.cfg.MemoryOnly || j.prov == nil {
+// estimateDuration supõe ~1,5s por lote, dividido pela concorrência do provedor.
+func (j *Job) estimateDuration(texts []string) time.Duration {
+	if len(texts) == 0 || j.cfg.MemoryOnly || j.prov == nil {
 		return 0
 	}
 	caps := provider.CapabilitiesOf(j.prov)
-	batches := (chars + caps.MaxChars - 1) / caps.MaxChars
+	batches := engine.CountBatches(texts, caps)
 	waves := (batches + caps.Concurrency - 1) / caps.Concurrency
 	return time.Duration(waves) * 1500 * time.Millisecond
 }
@@ -195,6 +199,9 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		return err
 	}
 	defer plan.Close()
+	if j.cfg.RequireFiles && len(plan.Files) == 0 {
+		return ErrNoFiles
+	}
 	j.mu.Lock()
 	j.detection = det
 	j.mu.Unlock()
