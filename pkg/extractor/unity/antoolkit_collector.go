@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -12,7 +13,8 @@ type assetCollector struct {
 	pool   *MetadataPool
 	langID int
 
-	baseScripts map[*ObjectEntry]MonoScriptInfo
+	baseScripts   map[*ObjectEntry]MonoScriptInfo
+	bundleScripts map[scriptKey]MonoScriptInfo // de todos os bundles já lidos
 
 	dialogues        []translationJsonDialogue
 	seenDialogues    map[string]bool
@@ -33,10 +35,17 @@ type assetCollector struct {
 	objectRead       map[string]bool // classe com objetos -> se algum deles foi lido
 }
 
+// scriptKey identifica um MonoScript de um bundle sem segurar o arquivo dele na memória.
+type scriptKey struct {
+	file   string // nome em minúsculas, como em externalBase
+	pathID int64
+}
+
 func newAssetCollector(pool *MetadataPool, langID int) *assetCollector {
 	return &assetCollector{
 		pool:           pool,
 		langID:         langID,
+		bundleScripts:  make(map[scriptKey]MonoScriptInfo),
 		seenDialogues:  make(map[string]bool),
 		seenUILocs:     make(map[string]bool),
 		seenLocStr:     make(map[string]bool),
@@ -65,11 +74,40 @@ func (c *assetCollector) processBaseFiles(files []*SerializedFile, filesByBase m
 	c.processFiles(files, c.baseScripts, filesByBase)
 }
 
-// Os scripts do bundle não ficam no coletor: cada chave segura o arquivo dela inteiro na memória.
+// As chaves de scripts não ficam no coletor: cada uma segura o arquivo dela inteiro na memória.
 func (c *assetCollector) processBundle(files []*SerializedFile, filesByBase map[string]*SerializedFile) {
 	scripts := readScripts(files)
 	maps.Copy(scripts, c.baseScripts)
 	c.processFiles(files, scripts, filesByBase)
+}
+
+func (c *assetCollector) addBundleScripts(files []*SerializedFile) {
+	for obj, info := range readScripts(files) {
+		c.bundleScripts[scriptKey{strings.ToLower(filepath.Base(obj.File.Name)), obj.PathID}] = info
+	}
+}
+
+// missesScript diz se algum objeto do bundle usa um script de um arquivo que ainda não foi lido.
+func (c *assetCollector) missesScript(files []*SerializedFile, filesByBase map[string]*SerializedFile) bool {
+	for _, sf := range files {
+		for _, obj := range sf.Objects {
+			if obj.ClassID != classIDMonoBehaviour {
+				continue
+			}
+			p, err := obj.ReadMonoBehaviourScriptPPtr()
+			if err != nil || p.PathID == 0 {
+				continue
+			}
+			base := externalBase(sf, p)
+			if base == "" || filesByBase[base] != nil {
+				continue
+			}
+			if _, ok := c.bundleScripts[scriptKey{base, p.PathID}]; !ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *assetCollector) processFiles(files []*SerializedFile, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) {
@@ -78,7 +116,7 @@ func (c *assetCollector) processFiles(files []*SerializedFile, scripts map[*Obje
 			if obj.ClassID != classIDMonoBehaviour {
 				continue
 			}
-			info, ok := scriptOf(obj, scripts, filesByBase)
+			info, ok := c.scriptOf(obj, scripts, filesByBase)
 			if !ok {
 				continue
 			}
@@ -119,7 +157,7 @@ func readScripts(files []*SerializedFile) map[*ObjectEntry]MonoScriptInfo {
 	return scripts
 }
 
-func scriptOf(obj *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) (MonoScriptInfo, bool) {
+func (c *assetCollector) scriptOf(obj *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) (MonoScriptInfo, bool) {
 	if obj == nil || obj.ClassID != classIDMonoBehaviour {
 		return MonoScriptInfo{}, false
 	}
@@ -127,11 +165,11 @@ func scriptOf(obj *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesBy
 	if err != nil {
 		return MonoScriptInfo{}, false
 	}
-	target := ResolvePPtr(obj.File, p, filesByBase)
-	if target == nil {
-		return MonoScriptInfo{}, false
+	if target := ResolvePPtr(obj.File, p, filesByBase); target != nil {
+		info, ok := scripts[target]
+		return info, ok
 	}
-	info, ok := scripts[target]
+	info, ok := c.bundleScripts[scriptKey{externalBase(obj.File, p), p.PathID}]
 	return info, ok
 }
 
@@ -166,7 +204,7 @@ func readWith(root *TypeNode, obj *ObjectEntry) (any, error) {
 }
 
 func (c *assetCollector) readUIText(comp *ObjectEntry, scripts map[*ObjectEntry]MonoScriptInfo, filesByBase map[string]*SerializedFile) string {
-	info, ok := scriptOf(comp, scripts, filesByBase)
+	info, ok := c.scriptOf(comp, scripts, filesByBase)
 	if !ok {
 		return ""
 	}
@@ -337,7 +375,7 @@ func (c *assetCollector) collectMission(obj *ObjectEntry, info MonoScriptInfo, s
 			continue
 		}
 		tobj := ResolvePPtr(obj.File, PPtr{FileID: fid, PathID: pid}, filesByBase)
-		tinfo, tok := scriptOf(tobj, scripts, filesByBase)
+		tinfo, tok := c.scriptOf(tobj, scripts, filesByBase)
 		if !tok {
 			continue
 		}

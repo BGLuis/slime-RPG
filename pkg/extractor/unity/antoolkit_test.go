@@ -99,9 +99,9 @@ func TestRealThirdCrisisExtraction(t *testing.T) {
 	if !ok {
 		t.Fatal("IsANToolkitGame returned false")
 	}
-	raw, err := ExtractTranslationJSON(dataDir, 4)
+	raw, _, err := ExtractTranslation(dataDir, 4)
 	if err != nil {
-		t.Fatalf("ExtractTranslationJSON failed: %v", err)
+		t.Fatalf("ExtractTranslation failed: %v", err)
 	}
 	var doc translationJson
 	if err := json.Unmarshal(raw, &doc); err != nil {

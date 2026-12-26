@@ -1,8 +1,9 @@
 package job
 
 import (
-	"errors"
 	"strings"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // ConfigSchemaField define um campo de configuração dinâmica exposto por plugins de tradução.
@@ -64,7 +65,7 @@ func (c Config) Validate() error {
 		return ErrNoGameSelected
 	}
 	if c.TargetLang == "" {
-		return errors.New("target language is required")
+		return i18n.NewError("err_no_target_lang")
 	}
 	if c.SourceLang != "" && c.SourceLang != "auto" && strings.EqualFold(c.SourceLang, c.TargetLang) {
 		return ErrSameLanguage

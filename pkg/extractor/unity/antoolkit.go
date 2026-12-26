@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/genericjson"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
 )
@@ -45,7 +46,7 @@ func SlotForTargetLang(tgtLang, overrideSlot string) (SlotSpec, error) {
 		if spec, ok := knownSlots[norm]; ok {
 			return spec, nil
 		}
-		return SlotSpec{}, fmt.Errorf("unknown unity.slot %q (use es, ru, ja or zh-CN)", overrideSlot)
+		return SlotSpec{}, i18n.NewError("err_option_slot", overrideSlot)
 	}
 	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tgtLang), "_", "-"))
 	switch {
@@ -193,15 +194,9 @@ type translationJsonSceneName struct {
 	Tags           []any  `json:"Tags"`
 }
 
-// ExtractTranslationJSON lê todos os SerializedFiles e bundles de dataDir e devolve
-// um arquivo JSON compatível com ANToolkit.Localization.TranslationJson.
-func ExtractTranslationJSON(dataDir string, langID int) ([]byte, error) {
-	raw, _, err := ExtractTranslation(dataDir, langID)
-	return raw, err
-}
-
-// ExtractTranslation faz o mesmo que ExtractTranslationJSON e devolve também, em
-// ordem alfabética, as classes que não puderam ser lidas: as que ficaram sem árvore de
+// ExtractTranslation lê todos os SerializedFiles e bundles de dataDir e devolve um
+// arquivo JSON compatível com ANToolkit.Localization.TranslationJson e, em ordem
+// alfabética, as classes que não puderam ser lidas: as que ficaram sem árvore de
 // tipos e as que não tiveram nenhum objeto lido. Um objeto danificado é pulado sem
 // aviso quando outro da classe dele foi lido.
 func ExtractTranslation(dataDir string, langID int) (raw []byte, unreadable []string, err error) {
@@ -233,39 +228,47 @@ func ExtractTranslation(dataDir string, langID int) (raw []byte, unreadable []st
 	col.processBaseFiles(baseParsed, baseIndex)
 
 	bundlePaths, _ := filepath.Glob(filepath.Join(dataDir, "StreamingAssets", "aa", "*", "*.bundle"))
+	var waiting []string
 	for _, bp := range bundlePaths {
-		raw, err := os.ReadFile(bp)
-		if err != nil {
+		files, index := readBundle(bp, baseIndex)
+		col.addBundleScripts(files)
+		if col.missesScript(files, index) {
+			waiting = append(waiting, bp)
 			continue
 		}
-		entries, err := ReadUnityFS(raw)
-		if err != nil {
-			continue
-		}
-		var bFiles []*SerializedFile
-		bIndex := make(map[string]*SerializedFile)
-		for _, k := range baseIndex {
-			_ = k
-		}
-		// Copia baseIndex como fallback para PPtr externos vindos de bundles.
-		for k, v := range baseIndex {
-			bIndex[k] = v
-		}
-		for _, ent := range entries {
-			sf, err := ParseSerializedFile(ent.Path, ent.Data)
-			if err != nil {
-				continue
-			}
-			bFiles = append(bFiles, sf)
-			bIndex[strings.ToLower(filepath.Base(ent.Path))] = sf
-		}
-		if len(bFiles) > 0 {
-			col.processBundle(bFiles, bIndex)
-		}
+		col.processBundle(files, index)
+	}
+	// Relidos, e não guardados: todos os bundles de um jogo não cabem na memória.
+	for _, bp := range waiting {
+		col.processBundle(readBundle(bp, baseIndex))
 	}
 
 	raw, err = col.marshal()
 	return raw, col.classesNotRead(), err
+}
+
+// readBundle devolve os SerializedFiles de um bundle e o índice, por nome, deles e dos
+// arquivos base. Um bundle ilegível não tem arquivos.
+func readBundle(path string, baseIndex map[string]*SerializedFile) ([]*SerializedFile, map[string]*SerializedFile) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil
+	}
+	entries, err := ReadUnityFS(raw)
+	if err != nil {
+		return nil, nil
+	}
+	var files []*SerializedFile
+	index := maps.Clone(baseIndex)
+	for _, ent := range entries {
+		sf, err := ParseSerializedFile(ent.Path, ent.Data)
+		if err != nil {
+			continue
+		}
+		files = append(files, sf)
+		index[strings.ToLower(filepath.Base(ent.Path))] = sf
+	}
+	return files, index
 }
 
 func (c *assetCollector) classesNotRead() []string {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/pipeline/masking"
@@ -112,7 +113,7 @@ func (p *Pipeline) Execute(ctx context.Context, pctx *Context) error {
 
 	for _, step := range p.steps {
 		if err := step.Execute(ctx, pctx); err != nil {
-			return fmt.Errorf("step %q failed: %w", step.Name(), err)
+			return i18n.NewError("err_step", step.Name(), err)
 		}
 	}
 	return nil
@@ -415,7 +416,7 @@ func (pctx *Context) StoreFinished(ctx context.Context, texts, translations []st
 	}
 
 	if err := pctx.Memory.StoreBatch(ctx, entries); err != nil {
-		pctx.storeErr = fmt.Errorf("failed to store finished batch: %w", err)
+		pctx.storeErr = i18n.NewError("err_store_batch", err)
 		return pctx.storeErr
 	}
 	if pctx.stored == nil {

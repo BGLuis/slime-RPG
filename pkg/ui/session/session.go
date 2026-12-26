@@ -9,7 +9,6 @@ import (
 	"os"
 
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
-	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/paths"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
@@ -72,14 +71,6 @@ func RunErrorText(err error) string {
 		return ""
 	case errors.Is(err, context.Canceled):
 		return i18n.T("tui_run_canceled")
-	case errors.Is(err, job.ErrSameLanguage):
-		return i18n.T("ui_err_same_language")
-	case errors.Is(err, job.ErrNoFiles):
-		return i18n.T("ui_est_no_files")
-	case errors.Is(err, job.ErrRateLimited):
-		return i18n.T("tui_run_rate_limited")
-	case errors.Is(err, job.ErrProxiesLimited):
-		return i18n.T("tui_run_proxies_limited")
 	case errors.Is(err, provider.ErrAuthFailed):
 		return i18n.T("tui_run_auth")
 	case errors.Is(err, provider.ErrUnavailable), errors.Is(err, provider.ErrCircuitBreakerOpen):

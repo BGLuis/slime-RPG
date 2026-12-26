@@ -2,7 +2,6 @@ package detector
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,11 +9,12 @@ import (
 
 	rpgmaker "github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/json"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/rpgmaker/rpgtext"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 var (
-	ErrDangerousPath = errors.New("dangerous or restricted path")
-	ErrPathNotFound  = errors.New("path does not exist")
+	ErrDangerousPath = i18n.NewError("err_dangerous_path")
+	ErrPathNotFound  = i18n.NewError("err_path_not_found")
 )
 
 // GameEngine representa a engine ou formato estruturado identificado no jogo.

@@ -1,7 +1,10 @@
 package job
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,8 +12,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
@@ -76,8 +82,15 @@ func (j *Job) markPending() {
 	if len(files) == 0 || meta == nil {
 		return
 	}
+	if j.onlyFullRun(dir, files) {
+		j.blockShared()
+		return
+	}
 	for _, f := range files {
 		if entry, ok := meta.Files[f.file.Rel]; ok {
+			if _, marked := j.marked[f.file.Rel]; !marked {
+				j.marked[f.file.Rel] = entry
+			}
 			entry.Status = metadata.StatusPartial
 			// Um arquivo alterado fora do job (a tecla v conserta o jogo) passaria por
 			// editado à mão, e a próxima execução o pularia. Com o hash novo só recheck
@@ -151,6 +164,11 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 		return 0, j.blocked
 	}
 	files := j.correctedFiles()
+	if j.onlyFullRun(j.outputDir, files) {
+		defer j.mu.Unlock()
+		j.blockShared()
+		return 0, j.blocked
+	}
 	shown := slices.Clone(j.files)
 	for _, id := range pending {
 		j.corrected[id] = false
@@ -216,6 +234,16 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 	}
 	if committed, err := ws.Commit(); err != nil {
 		recordReplaced(ws, committed)
+		j.refreshShared(ws, func(rel string) bool { return slices.Contains(committed, filepath.FromSlash(rel)) })
+		j.mu.Lock()
+		for _, path := range committed {
+			rel := filepath.ToSlash(path)
+			if entry, ok := j.marked[rel]; ok {
+				entry.TranslatedSHA256 = metadata.SHA256File(ws.OutputPath(path))
+				j.marked[rel] = entry
+			}
+		}
+		j.mu.Unlock()
 		return 0, i18n.NewError("review_err_commit", err)
 	}
 	j.recordMetadata(ws, plan, det, backupDir, statuses)
@@ -242,6 +270,13 @@ func (j *Job) WriteCorrections(ctx context.Context) (written int, err error) {
 			return 0, ErrWriteCancelled
 		}
 	}
+
+	j.refreshShared(ws, func(rel string) bool { _, ok := statuses[rel]; return ok })
+	j.mu.Lock()
+	for rel := range statuses {
+		delete(j.marked, rel)
+	}
+	j.mu.Unlock()
 
 	var problems []error
 	retry = nil
@@ -306,7 +341,231 @@ func (j *Job) correctedFiles() []*extractedFile {
 			files = append(files, current)
 		}
 	}
+	if len(j.shared) == 0 {
+		return files
+	}
+	fixed := make(map[string]string)
+	waiting := make(map[string][]string)
+	for id, wait := range j.corrected {
+		s := j.segmentsMap[id]
+		fixed[s.Source()] = s.Target()
+		if wait {
+			waiting[s.Source()] = append(waiting[s.Source()], id)
+		}
+	}
+	for _, f := range j.shared {
+		current := &extractedFile{file: f.file, data: f.data, first: notShown, inGame: f.inGame, reviewed: make(map[string]bool)}
+		for _, s := range f.segments {
+			if target, ok := fixed[s.Source()]; ok {
+				s = s.WithTarget(target)
+			}
+			current.segments = append(current.segments, s)
+			current.reviewed[s.ID()] = true
+			current.pending = append(current.pending, waiting[s.Source()]...)
+		}
+		if len(current.pending) > 0 {
+			files = append(files, current)
+		}
+	}
 	return files
+}
+
+// notShown é o first de um arquivo cujos segmentos não estão na revisão.
+const notShown = -1
+
+// skippedWithSameText devolve, com a tradução que está no jogo, os arquivos Godot
+// que a execução incremental pulou e que têm algum texto de done: o código do jogo
+// compara textos entre arquivos, e uma correção precisa mudar todos juntos.
+//
+// A tradução vem da memória, e todo arquivo pulado que foi traduzido, com ou sem
+// texto em comum, precisa ser refeito igual ao do jogo, byte a byte. Sem essa prova
+// (memória ou opções mudadas, original ausente, arquivo editado), não dá para saber
+// que textos ele tem, e o erro é ErrNeedsFullRun.
+func (j *Job) skippedWithSameText(ctx context.Context, ws *workspace.Workspace, plan *formats.Plan, backupDir string, done []*extractedFile) ([]*extractedFile, error) {
+	if j.detection.Engine != detector.EngineGodot || !ws.IsInPlace() || len(done) == len(plan.Files) {
+		return nil, nil
+	}
+	processed := make(map[string]bool)
+	for _, f := range done {
+		processed[f.file.Rel] = true
+	}
+	texts := make(map[string]string)
+	j.mu.Lock()
+	for _, s := range j.segments {
+		texts[s.Source()] = s.Target()
+	}
+	j.mu.Unlock()
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	meta := metadata.Load(ws.OutputDir())
+	if meta == nil {
+		return nil, ErrNeedsFullRun
+	}
+	skipped := slices.DeleteFunc(slices.Clone(plan.Files), func(f formats.File) bool { return processed[f.Rel] })
+	found := make([]*extractedFile, len(skipped))
+	inOriginals := make([]map[string]bool, len(skipped))
+	var refused atomic.Bool
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, f := range skipped {
+		sem <- struct{}{}
+		if refused.Load() || ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			data, err := skippedOriginal(backupDir, f)
+			if err != nil {
+				refused.Store(true)
+				return
+			}
+			var ok bool
+			if found[i], ok = j.rebuildSkipped(ctx, ws, f, data, meta.Files[f.Rel].Status, texts); !ok {
+				refused.Store(true)
+				return
+			}
+			inOriginals[i] = translatedIn(f.Rel, data, texts)
+		})
+	}
+	wg.Wait()
+	if refused.Load() || ctx.Err() != nil {
+		return nil, ErrNeedsFullRun
+	}
+	j.mu.Lock()
+	for _, sources := range inOriginals {
+		maps.Copy(j.hidden, sources)
+	}
+	j.mu.Unlock()
+	return slices.DeleteFunc(found, func(f *extractedFile) bool { return f == nil }), nil
+}
+
+// translatedIn devolve os textos cuja tradução já está em data, que deveria ser um
+// original. Um backup feito depois de uma tradução sem backup guarda a tradução, no
+// todo ou em parte: o texto não aparece mais nele, e o arquivo do jogo o tem.
+func translatedIn(rel string, data []byte, texts map[string]string) map[string]bool {
+	inFile := make(map[string]bool)
+	for _, s := range godot.Strings(rel, data) {
+		inFile[s] = true
+	}
+	found := make(map[string]bool)
+	for source, target := range texts {
+		if target != source && inFile[target] {
+			found[source] = true
+		}
+	}
+	return found
+}
+
+// rebuildSkipped faz, para um arquivo, o trabalho de skippedWithSameText. Devolve
+// nil se ele não tem nenhum dos textos, e false se falta a prova.
+func (j *Job) rebuildSkipped(ctx context.Context, ws *workspace.Workspace, f formats.File, data []byte, status string, texts map[string]string) (*extractedFile, bool) {
+	segments, err := f.Format.Extract(f.Rel, data, j.cfg.SourceLang, j.cfg.TargetLang)
+	if err != nil {
+		return nil, false
+	}
+	shares := slices.ContainsFunc(segments, func(s *model.Segment) bool { _, ok := texts[s.Source()]; return ok })
+	if status == metadata.StatusUnchanged {
+		return nil, !shares
+	}
+	sources := make([]string, len(segments))
+	for i, s := range segments {
+		sources[i] = s.Source()
+	}
+	hits := j.lookup(ctx, sources)
+	allKnown := len(segments) > 0
+	for i, s := range segments {
+		allKnown = allKnown && hits[s.Source()] != ""
+		segments[i] = s.WithTarget(cmp.Or(hits[s.Source()], s.Source()))
+	}
+	rebuilt, err := f.Format.Inject(f.Rel, data, segments, j.cfg.SourceLang, j.cfg.TargetLang)
+	if err != nil {
+		return nil, false
+	}
+	inGame, err := os.ReadFile(ws.OutputPath(filepath.FromSlash(f.Rel)))
+	if err != nil || !bytes.Equal(rebuilt, inGame) {
+		return nil, false
+	}
+	// Um original igual ao jogo ou é a tradução guardada no lugar dele, e não prova
+	// nada, ou tem só textos que a memória manda deixar como estão.
+	if bytes.Equal(data, inGame) && !allKnown {
+		return nil, false
+	}
+	if !shares {
+		return nil, true
+	}
+	return &extractedFile{file: f, data: data, segments: segments, inGame: fmt.Sprintf("%x", sha256.Sum256(inGame))}, true
+}
+
+// sharedEdited diz se algum arquivo de files que veio de Job.shared mudou no jogo
+// desde que foi conferido.
+func sharedEdited(dir string, files []*extractedFile) bool {
+	return slices.ContainsFunc(files, func(f *extractedFile) bool {
+		return f.first == notShown && metadata.SHA256File(filepath.Join(dir, filepath.FromSlash(f.file.Rel))) != f.inGame
+	})
+}
+
+// onlyFullRun diz se as correções de files só podem chegar ao jogo por uma tradução
+// completa. Exige j.mu.
+func (j *Job) onlyFullRun(dir string, files []*extractedFile) bool {
+	return sharedEdited(dir, files) || slices.ContainsFunc(files, func(f *extractedFile) bool {
+		return slices.ContainsFunc(f.pending, func(id string) bool { return j.hidden[j.segmentsMap[id].Source()] })
+	})
+}
+
+// refreshShared guarda como está no jogo cada arquivo de Job.shared que foi gravado.
+func (j *Job) refreshShared(ws *workspace.Workspace, written func(rel string) bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, f := range j.shared {
+		if written(f.file.Rel) {
+			f.inGame = metadata.SHA256File(ws.OutputPath(filepath.FromSlash(f.file.Rel)))
+		}
+	}
+}
+
+// skippedOriginal lê o original de um arquivo que a execução incremental pulou. Sem
+// backup, um arquivo solto já traduzido não tem mais original.
+func skippedOriginal(backupDir string, f formats.File) ([]byte, error) {
+	if backupDir != "" {
+		if data, err := os.ReadFile(filepath.Join(backupDir, filepath.FromSlash(f.Rel))); err == nil {
+			return data, nil
+		}
+	}
+	if f.Read != nil {
+		return f.Read()
+	}
+	return nil, os.ErrNotExist
+}
+
+// keepShared guarda o resultado de skippedWithSameText. Um impedimento de
+// keepOriginals, que independe dos arquivos pulados, vence.
+func (j *Job) keepShared(shared []*extractedFile, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.blocked != nil {
+		return
+	}
+	if err != nil {
+		j.blockShared()
+		return
+	}
+	j.shared = shared
+}
+
+// blockShared deixa as correções só na memória. Exige j.mu.
+func (j *Job) blockShared() {
+	// Marcado por markPending, só o arquivo da correção seria refeito na próxima
+	// execução incremental, e o texto deixaria de casar com o dos pulados. Um arquivo
+	// que já estava parcial é refeito mesmo assim.
+	j.originals, j.shared, j.blocked = nil, nil, ErrNeedsFullRun
+	meta := metadata.Load(j.outputDir)
+	if len(j.marked) == 0 || meta == nil {
+		return
+	}
+	maps.Copy(meta.Files, j.marked)
+	clear(j.marked)
+	_, _ = metadata.Save(j.outputDir, meta)
 }
 
 // syncRefused devolve à revisão o texto que ficou no jogo quando a proteção
@@ -324,6 +583,9 @@ func (j *Job) syncRefused(files []*extractedFile, injected []*model.Segment) []s
 				continue
 			}
 			refused = append(refused, asked.ID())
+			if f.first == notShown {
+				continue
+			}
 			// O usuário pode ter corrigido de novo durante a gravação.
 			if shown := j.segments[f.first+i]; shown.Target() == asked.Target() {
 				j.segments[f.first+i] = shown.WithTarget(got.Target())
@@ -391,15 +653,12 @@ func undoWrite(ws *workspace.Workspace, previous map[string][]byte) error {
 func (j *Job) keepOriginals(ws *workspace.Workspace, plan *formats.Plan, files []*extractedFile, cached map[uniqueKey]bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.format, j.blocked, j.inPlace = plan.Format, nil, ws.IsInPlace()
+	j.format, j.blocked, j.inPlace, j.outputDir = plan.Format, nil, ws.IsInPlace(), ws.OutputDir()
 	switch {
 	case !ws.IsInPlace() && plan.HasContainers():
 		// O contêiner é refeito a partir do jogo de entrada: os textos que não
 		// foram corrigidos voltariam ao original.
 		j.blocked = ErrContainerOutput
-	case j.detection.Engine == detector.EngineGodot && len(files) < len(plan.Files):
-		// O texto corrigido pode ser também a chave de um arquivo que ficou de fora.
-		j.blocked = ErrNeedsFullRun
 	default:
 		j.cached = cached
 		j.originals = slices.DeleteFunc(slices.Clone(files), func(f *extractedFile) bool {

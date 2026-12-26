@@ -85,7 +85,7 @@ const syntheticTranslation = `{
   ]
 }`
 
-func TestExtractTranslationJSONFromSyntheticGame(t *testing.T) {
+func TestExtractTranslationFromSyntheticGame(t *testing.T) {
 	root := t.TempDir()
 	if err := os.CopyFS(root, unitytest.Game()); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestExtractTranslationJSONFromSyntheticGame(t *testing.T) {
 // cresce (ECMA-335, II.24.2.6), o que ocorre em jogos grandes. O texto extraído não pode mudar.
 // Cada tabela é testada logo abaixo do limite, no limite e além dele, onde os índices das linhas
 // reais já não cabem em 2 bytes.
-func TestExtractTranslationJSONWithWideTableIndexes(t *testing.T) {
+func TestExtractTranslationWithWideTableIndexes(t *testing.T) {
 	for _, tc := range []struct{ table, bits int }{
 		{0x01, 13}, {0x01, 14}, // TypeRef
 		{0x02, 16},                         // TypeDef
@@ -135,7 +135,7 @@ func TestExtractTranslationJSONWithWideTableIndexes(t *testing.T) {
 }
 
 // No jogo padrão cada DLL alarga no máximo um heap; aqui todas têm a mesma largura.
-func TestExtractTranslationJSONWithHeapSizes(t *testing.T) {
+func TestExtractTranslationWithHeapSizes(t *testing.T) {
 	for _, sizes := range []byte{0, 7} {
 		t.Run(fmt.Sprint(sizes), func(t *testing.T) {
 			checkSyntheticGame(t, writeGameWith(t, func(a *unitytest.Assembly) { a.HeapSizes = sizes }))
@@ -160,7 +160,7 @@ func writeGameWith(t *testing.T, change func(*unitytest.Assembly)) (root string)
 
 // O bundle repete todos os arquivos base, e nada pode sair duas vezes. Fica fora de unitytest.Game
 // porque lá a cópia esconderia um arquivo base que deixasse de ser lido.
-func TestExtractTranslationJSONSkipsTextsRepeatedInBundle(t *testing.T) {
+func TestExtractTranslationSkipsTextsRepeatedInBundle(t *testing.T) {
 	game := unitytest.Game()
 	var files []unitytest.BundleFile
 	for _, name := range []string{"globalgamemanagers", "globalgamemanagers.assets", "level0", "resources.assets"} {
@@ -177,7 +177,7 @@ func TestExtractTranslationJSONSkipsTextsRepeatedInBundle(t *testing.T) {
 }
 
 // O bundle não tem MonoScript nenhum: a classe do diálogo só está em globalgamemanagers.assets.
-func TestExtractTranslationJSONReadsBundleWithScriptInBaseFile(t *testing.T) {
+func TestExtractTranslationReadsBundleWithScriptInBaseFile(t *testing.T) {
 	const text = "The tavern is closed."
 	script := unitytest.PPtr{FileID: 1, PathID: 1} // Asuna.Dialogues.Dialogue
 	line := unitytest.Fields{"t1", false, 0, float32(0), float32(0), text, unitytest.Items{}}
@@ -196,7 +196,7 @@ func TestExtractTranslationJSONReadsBundleWithScriptInBaseFile(t *testing.T) {
 	if err := os.CopyFS(root, game); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+	raw, _, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,6 +216,51 @@ func TestExtractTranslationJSONReadsBundleWithScriptInBaseFile(t *testing.T) {
 	}
 }
 
+// Os Addressables costumam separar os MonoScripts num bundle próprio, que pode vir depois do que os
+// usa na ordem dos nomes.
+func TestExtractTranslationReadsBundleWithScriptInAnotherBundle(t *testing.T) {
+	const dir = "Game_Data/StreamingAssets/aa/StandaloneWindows64/"
+	dialogue := func(name string) *fstest.MapFile {
+		line := unitytest.Fields{"t1", false, 0, float32(0), float32(0), "Hello from " + name + ".", unitytest.Items{}}
+		return &fstest.MapFile{Mode: 0o644, Data: unitytest.Bundle(unitytest.BundleFile{
+			Path: "CAB-" + name,
+			Data: unitytest.SerializedFile([]string{"archive:/CAB-Scripts/CAB-Scripts"}, unitytest.AssetObject{
+				PathID: 1, ClassID: unitytest.ClassMonoBehaviour,
+				Data: unitytest.Payload(unitytest.PPtr{}, true, unitytest.PPtr{FileID: 1, PathID: 1}, name, "dlg-"+name, false, unitytest.Items{}, unitytest.Items{line}),
+			}),
+		})}
+	}
+	game := unitytest.Game()
+	game[dir+"m_scripts.bundle"] = &fstest.MapFile{Mode: 0o644, Data: unitytest.Bundle(unitytest.BundleFile{
+		Path: "CAB-Scripts",
+		Data: game["Game_Data/globalgamemanagers.assets"].Data, // PathID 1: Asuna.Dialogues.Dialogue
+	})}
+	game[dir+"a_before.bundle"], game[dir+"z_after.bundle"] = dialogue("before"), dialogue("after")
+	root := t.TempDir()
+	if err := os.CopyFS(root, game); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc translationJson
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"before", "after"} {
+		i := slices.IndexFunc(doc.Dialogues, func(d translationJsonDialogue) bool { return d.Guid == "dlg-"+name })
+		if i < 0 {
+			t.Errorf("dlg-%s is missing from Dialogues", name)
+		} else if lines := doc.Dialogues[i].Lines; len(lines) != 1 || lines[0].Text != "Hello from "+name+"." {
+			t.Errorf("dlg-%s: Lines = %+v", name, lines)
+		}
+	}
+	if doc.Info.TranslationCount != 32 {
+		t.Errorf("TranslationCount = %d, want 32: the other texts must stay the same", doc.Info.TranslationCount)
+	}
+}
+
 func checkSyntheticGame(t *testing.T, root string) {
 	t.Helper()
 	dataDir, ok := IsANToolkitGame(root)
@@ -230,9 +275,9 @@ func checkSyntheticGame(t *testing.T, root string) {
 		}
 		checkTypes(t, asm, meta)
 	}
-	raw, err := ExtractTranslationJSON(dataDir, 4)
+	raw, _, err := ExtractTranslation(dataDir, 4)
 	if err != nil {
-		t.Fatalf("ExtractTranslationJSON: %v", err)
+		t.Fatalf("ExtractTranslation: %v", err)
 	}
 	var got, want map[string]any
 	if err := json.Unmarshal(raw, &got); err != nil {
@@ -371,7 +416,7 @@ func TestParseTablesRejectsBrokenStreams(t *testing.T) {
 }
 
 // Uma classe que não está nas DLLs só pode ser lida se o arquivo trouxer a árvore de tipos.
-func TestExtractTranslationJSONWithClassMissingFromAssemblies(t *testing.T) {
+func TestExtractTranslationWithClassMissingFromAssemblies(t *testing.T) {
 	root := writeGameWith(t, func(a *unitytest.Assembly) {
 		a.Types = slices.DeleteFunc(a.Types, func(typ unitytest.Type) bool { return typ.Name == "Asuna.Journal.JournalEntry" })
 	})

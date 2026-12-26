@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 // Pair é um par origem/tradução guardado na memória.
@@ -108,7 +110,7 @@ type TMXUnit struct {
 func ReadTMX(r io.Reader) (units []TMXUnit, skipped int, err error) {
 	var doc tmxDoc
 	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
-		return nil, 0, fmt.Errorf("invalid TMX: %w", err)
+		return nil, 0, i18n.NewError("err_tmx", err)
 	}
 	for _, tu := range doc.Units {
 		var vs []tmxVariant

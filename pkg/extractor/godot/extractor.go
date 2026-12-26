@@ -321,6 +321,25 @@ func ReservedValues(data []byte) []string {
 	return out
 }
 
+// Strings devolve todas as chaves e textos de um JSON ou as constantes de um script,
+// traduzíveis ou não. Um arquivo que não pode ser lido não tem nenhum.
+func Strings(rel string, data []byte) []string {
+	if isScript(rel) {
+		out, _ := ScriptStrings(rel, data)
+		return out
+	}
+	values, _ := jsonedit.Strings(data)
+	keys, _ := jsonedit.Keys(data)
+	out := make([]string, 0, len(values)+len(keys))
+	for _, v := range values {
+		out = append(out, v.Value)
+	}
+	for _, k := range keys {
+		out = append(out, k.Key)
+	}
+	return out
+}
+
 // hasScript indica se s tem algum caractere das escritas dadas.
 func hasScript(s string, scripts []*unicode.RangeTable) bool {
 	for _, r := range s {

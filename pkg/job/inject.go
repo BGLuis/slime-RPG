@@ -30,8 +30,9 @@ func (j *Job) inject(ws *workspace.Workspace, files []*extractedFile, translatio
 
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.originals, j.format, j.blocked = nil, nil, ErrGameNotWritten
+	j.originals, j.shared, j.format, j.blocked = nil, nil, nil, ErrGameNotWritten
 	j.corrected = make(map[string]bool)
+	j.hidden, j.marked = make(map[string]bool), make(map[string]metadata.File)
 	next := 0
 	for _, f := range files {
 		if f.err == nil {

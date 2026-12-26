@@ -226,6 +226,18 @@ func TestSearchFTSTreatsQueryAsLiteralText(t *testing.T) {
 	}
 }
 
+// Um jogo pode ter um NUL no meio do texto: a busca falhava e derrubava a tradução inteira.
+func TestTextWithNULIsStoredAndFound(t *testing.T) {
+	tm, _ := openTM(t)
+	const text = "勇者\x00の旅"
+	wantMiss(t, tm, "google", text)
+	wantMiss(t, tm, "google", "\x00")
+	store(t, tm, "google", text, "A jornada", memory.StatusMachine)
+	wantLookup(t, tm, "google", text, "A jornada")
+	wantLookup(t, tm, "google", " "+text+" ", "A jornada")
+	wantMiss(t, tm, "google", "勇者の旅")
+}
+
 func TestLookupBatchReturnsOnlyHits(t *testing.T) {
 	tm, _ := openTM(t)
 	store(t, tm, "google", "a", "A", memory.StatusMachine)

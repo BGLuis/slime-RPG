@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/event"
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 )
@@ -331,9 +332,9 @@ func TestInterruptedRunReportsBatchesItCouldNotStore(t *testing.T) {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("err = %v, esperava %v", err, tc.wantErr)
 				}
-				want := fmt.Sprintf("step %q failed: %v", "Translation", tc.wantErr)
+				want := i18n.T("err_step", "Translation", tc.wantErr)
 				if storeFails {
-					want += "; failed to store finished batch: " + memory.ErrDBClosed.Error()
+					want += "; " + i18n.T("err_store_batch", memory.ErrDBClosed)
 				}
 				if err.Error() != want {
 					t.Errorf("mensagem = %q, esperava %q", err, want)

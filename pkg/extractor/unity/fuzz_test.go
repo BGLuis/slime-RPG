@@ -45,7 +45,7 @@ func FuzzExtract(f *testing.F) {
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, _ = ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+		_, _, _ = ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 		if err := os.WriteFile(path, game[name].Data, 0o644); err != nil {
 			t.Fatal(err)
 		}

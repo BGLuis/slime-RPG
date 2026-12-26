@@ -2,14 +2,15 @@ package provider
 
 import (
 	"context"
-	"errors"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 var (
-	ErrRateLimited        = errors.New("provider rate limit exceeded (HTTP 429)")
-	ErrAuthFailed         = errors.New("provider authentication failed (HTTP 401/403)")
-	ErrUnavailable        = errors.New("provider service temporarily unavailable")
-	ErrCircuitBreakerOpen = errors.New("circuit breaker is open due to consecutive failures")
+	ErrRateLimited        = i18n.NewError("err_provider_rate")
+	ErrAuthFailed         = i18n.NewError("err_provider_auth")
+	ErrUnavailable        = i18n.NewError("err_provider_down")
+	ErrCircuitBreakerOpen = i18n.NewError("tui_run_failing")
 )
 
 // Provider define o contrato comum para todos os serviços de tradução externa e local.

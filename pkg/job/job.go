@@ -3,7 +3,6 @@ package job
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,27 +14,28 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
+	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 	"github.com/BGLuis/slime-rpg/pkg/workspace"
 )
 
 var (
-	ErrJobAlreadyRunning = errors.New("job is already running")
+	ErrJobAlreadyRunning = i18n.NewError("err_job_running")
 	ErrJobNotPaused      = errors.New("job is not paused")
-	ErrNoGameSelected    = errors.New("no game path specified")
-	ErrSameLanguage      = errors.New("source and target languages must differ")
-	ErrNoProvider        = errors.New("a translation provider is required unless memory-only mode is enabled")
-	ErrNoFiles           = errors.New("the extractor found no file to translate in the game")
-	ErrRateLimited       = errors.New("provider rate limit reached: enable the proxy pool or use a VPN and run again")
-	ErrProxiesLimited    = errors.New("provider rate limit reached even with the proxy pool: wait or use a VPN and run again")
-	ErrReviewRejected    = errors.New("translation rejected during manual review: no files were written")
-	ErrCorrectionRefused = errors.New("the game format does not accept this text: keep codes such as %s and %d as in the original")
-	ErrEmptyCorrection   = errors.New("a correction cannot be empty")
-	ErrGameNotWritten    = errors.New("the translation never reached the game: translate again to apply the corrections")
-	ErrWriteCancelled    = errors.New("cancelled: the corrections did not reach the game, they go in with the next translation")
-	ErrNeedsFullRun      = errors.New("saved to memory only: this run skipped files that may share the text, run a full translation to apply the corrections")
-	ErrContainerOutput   = errors.New("saved to memory only: corrections cannot rebuild a game container in a separate output folder, run a full translation")
+	ErrNoGameSelected    = i18n.NewError("err_no_game_path")
+	ErrSameLanguage      = i18n.NewError("ui_err_same_language")
+	ErrNoProvider        = i18n.NewError("err_no_provider")
+	ErrNoFiles           = i18n.NewError("ui_est_no_files")
+	ErrRateLimited       = i18n.NewError("tui_run_rate_limited")
+	ErrProxiesLimited    = i18n.NewError("tui_run_proxies_limited")
+	ErrReviewRejected    = i18n.NewError("err_review_rejected")
+	ErrCorrectionRefused = i18n.NewError("ui_review_format")
+	ErrEmptyCorrection   = i18n.NewError("ui_review_empty")
+	ErrGameNotWritten    = i18n.NewError("ui_review_not_written")
+	ErrWriteCancelled    = i18n.NewError("err_write_cancelled")
+	ErrNeedsFullRun      = i18n.NewError("err_needs_full_run")
+	ErrContainerOutput   = i18n.NewError("err_container_output")
 )
 
 // Job gerencia e orquestra o ciclo de vida completo de tradução.
@@ -68,14 +68,18 @@ type Job struct {
 	metaPath      string
 
 	// Estado da revisão, válido enquanto o job existir.
-	writeMu   sync.Mutex         // serializa WriteCorrections
-	originals []*extractedFile   // arquivos com texto do último Run gravado, com o conteúdo original
-	cached    map[uniqueKey]bool // textos que o Run resolveu pela memória
-	corrected map[string]bool    // id do segmento corrigido -> falta gravar no jogo
-	blocked   error              // por que as correções não podem ir para o jogo; nil se podem
-	format    formats.Format     // formato do último Run gravado
-	inPlace   bool               // o último Run gravou na própria pasta do jogo
-	recheck   bool               // o jogo foi alterado fora do job depois do Run
+	writeMu   sync.Mutex               // serializa WriteCorrections
+	originals []*extractedFile         // arquivos com texto do último Run gravado, com o conteúdo original
+	shared    []*extractedFile         // arquivos que o Run pulou e que têm textos em comum com originals
+	hidden    map[string]bool          // textos cuja tradução já está no original de um arquivo pulado
+	marked    map[string]metadata.File // arquivos que markPending marcou, como estavam no metadado
+	cached    map[uniqueKey]bool       // textos que o Run resolveu pela memória
+	corrected map[string]bool          // id do segmento corrigido -> falta gravar no jogo
+	blocked   error                    // por que as correções não podem ir para o jogo; nil se podem
+	format    formats.Format           // formato do último Run gravado
+	inPlace   bool                     // o último Run gravou na própria pasta do jogo
+	outputDir string                   // pasta em que o último Run gravou
+	recheck   bool                     // o jogo foi alterado fora do job depois do Run
 }
 
 // NewJob cria um novo orquestrador para a configuração fornecida.
@@ -218,7 +222,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		j.setPhase(event.PhasePrescan, i18n.T("job_backup"))
 		backupDir = j.backupDirFor(plan)
 		if _, err := ws.EnsureBackup(backupDir, plan.BackupByCopy); err != nil {
-			return fmt.Errorf("failed to create backup at %s: %w", backupDir, err)
+			return i18n.NewError("err_backup", backupDir, err)
 		}
 	}
 	j.mu.Lock()
@@ -247,6 +251,10 @@ func (j *Job) Run(ctx context.Context) (err error) {
 
 	j.setPhase(event.PhaseCommitting, i18n.T("job_preparing"))
 	statuses := j.inject(ws, extracted, translations, cached)
+	shared, sharedErr := j.skippedWithSameText(ctx, ws, plan, backupDir, extracted)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	j.repack(plan, ws)
 
 	if j.cfg.Review != nil && !j.cfg.Review(ws.ProcessDir()) {
@@ -256,9 +264,10 @@ func (j *Job) Run(ctx context.Context) (err error) {
 	plan.Close() // o Windows não substitui um contêiner aberto
 	j.setPhase(event.PhaseCommitting, i18n.T("job_writing"))
 	if _, err := ws.Commit(); err != nil {
-		return fmt.Errorf("failed to commit translated files: %w", err)
+		return i18n.NewError("err_commit", err)
 	}
 	j.keepOriginals(ws, plan, extracted, cached)
+	j.keepShared(shared, sharedErr)
 
 	j.setPhase(event.PhaseCommitting, i18n.T("job_metadata"))
 	j.recordMetadata(ws, plan, det, backupDir, statuses)

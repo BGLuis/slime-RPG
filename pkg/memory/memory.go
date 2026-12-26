@@ -15,13 +15,15 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 var (
 	ErrEmptyLanguages     = errors.New("source and target languages cannot be empty")
 	ErrEmptyEngine        = errors.New("engine cannot be empty")
-	ErrDBClosed           = errors.New("translation memory database is closed")
-	ErrIncompatibleSchema = errors.New("memory.db has an incompatible segment schema")
+	ErrDBClosed           = i18n.NewError("err_memory_closed")
+	ErrIncompatibleSchema = i18n.NewError("err_memory_schema")
 )
 
 const fuzzyCandidateLimit = 20
@@ -658,7 +660,9 @@ func (tm *TranslationMemory) SearchFTS(ctx context.Context, srcLang, tgtLang, qu
 func (tm *TranslationMemory) searchSource(ctx context.Context, srcLang, tgtLang, query string, limit int) ([]SearchResult, error) {
 	// Consulta como frase entre aspas: o texto do jogo não pode ser interpretado
 	// como sintaxe do FTS5 (operadores, parênteses, ':' etc.).
-	phrase := `"` + strings.ReplaceAll(query, `"`, `""`) + `"`
+	// O FTS5 para de ler a consulta no primeiro NUL, sem achar a aspa final; no
+	// índice o NUL é um separador, como o espaço.
+	phrase := `"` + strings.NewReplacer(`"`, `""`, "\x00", " ").Replace(query) + `"`
 
 	rows, err := tm.db.QueryContext(ctx, `
 		SELECT s.id, s.src_lang, s.tgt_lang, s.source_hash, s.source, s.target, s.engine, s.status

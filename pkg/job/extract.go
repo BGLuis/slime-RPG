@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,10 +21,11 @@ type extractedFile struct {
 	segments []*model.Segment
 	err      error
 
-	first    int             // posição do primeiro segmento em Job.segments
+	first    int             // posição do primeiro segmento em Job.segments; notShown num arquivo de Job.shared
 	reviewed map[string]bool // segmentos cuja tradução o usuário decidiu na revisão
 	guarded  map[string]bool // segmentos que a proteção pré-injeção devolveu ao original
 	pending  []string        // ids, em Job.segments, das correções a gravar
+	inGame   string          // hash do arquivo no jogo, só em Job.shared
 }
 
 // incrementalFiles devolve só os arquivos cujo estado no metadado exige nova
@@ -139,7 +139,7 @@ func preserveOriginal(backupDir, rel string, data []byte) error {
 		return nil
 	}
 	if err := workspace.AtomicWriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("failed to preserve original in backup: %w", err)
+		return i18n.NewError("err_keep_original", err)
 	}
 	return nil
 }

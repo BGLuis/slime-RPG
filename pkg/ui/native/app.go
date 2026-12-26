@@ -3,7 +3,9 @@ package native
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -90,7 +92,7 @@ type app struct {
 	mem         *memory.TranslationMemory // do job atual: a revisão ainda grava nela
 	snapshot    job.Snapshot
 	cancelRun   context.CancelFunc
-	runDone     chan struct{}
+	runDone     chan error // resultado do job que a janela ainda não mostrou
 	runErr      error
 	finished    bool
 	paused      bool
@@ -355,7 +357,7 @@ func (a *app) startJob() error {
 	events := bus.SubscribeEvents(4096)
 	j := job.NewJob(cfg, bus, mem, prov)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	done := make(chan error, 1)
 
 	a.job, a.mem, a.cancelRun, a.runDone = j, mem, cancel, done
 	a.snapshot = j.Snapshot()
@@ -369,6 +371,7 @@ func (a *app) startJob() error {
 		err := j.Run(ctx)
 		cancel()
 		bus.Close()
+		done <- err
 		close(done)
 		a.post(func() { a.finishRun(j, err) })
 	}()
@@ -414,7 +417,7 @@ func (a *app) finishRun(j *job.Job, err error) {
 	if a.job != j {
 		return
 	}
-	a.snapshot, a.runErr = j.Snapshot(), err
+	a.snapshot, a.runErr, a.runDone = j.Snapshot(), err, nil
 	a.finished, a.paused, a.canceling, a.askCancel = true, false, false, false
 	a.reviewable = len(j.SegmentsForReview()) > 0
 }
@@ -477,7 +480,12 @@ func (a *app) shutdown() {
 	a.stopEstimate()
 	if a.job != nil {
 		a.cancelRun()
-		<-a.runDone
+		if a.runDone != nil {
+			if err := <-a.runDone; err != nil && !errors.Is(err, context.Canceled) {
+				// A janela já fechou: o terminal é o único lugar que resta para o aviso.
+				fmt.Fprintln(os.Stderr, i18n.T("job_interrupted", session.RunErrorText(err)))
+			}
+		}
 		a.finishCorrections()
 		a.closeMemory()
 	}

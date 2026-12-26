@@ -174,8 +174,8 @@ func TestWarningOnTheScreenFollowsTheLanguage(t *testing.T) {
 			show: func(t *testing.T, h *harness) {
 				h.open(missing)
 			},
-			pt: "Não foi possível abrir " + missing + ": path does not exist",
-			en: "Could not open " + missing + ": path does not exist",
+			pt: "Não foi possível abrir " + missing + ": o caminho não existe",
+			en: "Could not open " + missing + ": the path does not exist",
 		},
 		"pasta que o sistema não abre": {
 			show: func(t *testing.T, h *harness) {

@@ -1,18 +1,19 @@
 package workspace
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/BGLuis/slime-rpg/pkg/i18n"
 )
 
 var (
-	ErrEmptyInputDir    = errors.New("input directory cannot be empty")
-	ErrInputDirNotFound = errors.New("input directory does not exist")
-	ErrInputNotADir     = errors.New("input path is not a directory")
+	ErrEmptyInputDir    = i18n.NewError("err_no_game_path")
+	ErrInputDirNotFound = i18n.NewError("err_path_not_found")
+	ErrInputNotADir     = i18n.NewError("err_not_a_dir")
 )
 
 // Workspace gerencia a área de trabalho temporária e a escrita atômica dos arquivos traduzidos.
@@ -48,13 +49,13 @@ func New(inputDir, outputDir string) (*Workspace, error) {
 
 	tempDir, err := os.MkdirTemp("", "slime_ws_*")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temporary workspace directory: %w", err)
+		return nil, i18n.NewError("err_workspace", err)
 	}
 
 	processDir := filepath.Join(tempDir, "process")
 	if err := os.MkdirAll(processDir, 0755); err != nil {
 		_ = os.RemoveAll(tempDir)
-		return nil, fmt.Errorf("failed to create process directory: %w", err)
+		return nil, i18n.NewError("err_workspace", err)
 	}
 
 	absOutput := absInput
