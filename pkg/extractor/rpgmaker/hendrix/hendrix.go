@@ -72,9 +72,9 @@ type Info struct {
 	Languages   []LanguageEntry // idiomas já registrados em plugins.js
 	Counts      map[string]int  // symbol -> células com texto traduzível no CSV
 	RefSymbol   string          // símbolo com maior número de textos
-	DataDir     string          // pasta dos data/*.json
+	Assets      map[string]bool // nomes de imagens e filmes usados pelos eventos
 
-	originals []string // células da coluna "Original", sem os títulos de seção
+	originals []string // células da coluna "Original", sem títulos de seção e Assets
 }
 
 // Plan agrupa a configuração resolvida para um par (srcLang, tgtLang).
@@ -82,7 +82,6 @@ type Plan struct {
 	Info         *Info
 	SourceSymbol string
 	Target       LanguageEntry
-	Assets       map[string]bool // nomes de imagens e filmes usados pelos eventos
 }
 
 // Detect verifica se o jogo MV/MZ tem o plugin Hendrix_Localization ativo em
@@ -120,42 +119,42 @@ func Detect(root, dataDir string) (*Info, bool) {
 		return nil, false
 	}
 
-	var originals []string
-	for _, row := range records[1:] {
-		if origIdx < len(row) && strings.TrimSpace(row[origIdx]) != "" && !isSectionRow(header, row, origIdx) {
-			originals = append(originals, row[origIdx])
-		}
-	}
-
-	counts := make(map[string]int)
-	refSymbol := ""
 	mostFilled := 0
 	for _, lang := range langs {
 		col := indexOfHeader(header, lang.Symbol)
-		if col < 0 {
-			continue
-		}
-		filled, texts := 0, 0
+		filled := 0
 		for _, row := range records[1:] {
-			if origIdx >= len(row) || strings.TrimSpace(row[origIdx]) == "" ||
-				col >= len(row) || strings.TrimSpace(row[col]) == "" {
-				continue
-			}
-			filled++
-			if !isSectionRow(header, row, origIdx) && !isNonTranslatableValue(row[col]) {
-				texts++
+			if col >= 0 && col < len(row) && strings.TrimSpace(row[col]) != "" &&
+				origIdx < len(row) && strings.TrimSpace(row[origIdx]) != "" {
+				filled++
 			}
 		}
 		mostFilled = max(mostFilled, filled)
-		if texts > 0 {
-			counts[lang.Symbol] = texts
-			if texts > counts[refSymbol] {
-				refSymbol = lang.Symbol
-			}
-		}
 	}
 	if mostFilled <= 1 {
 		return nil, false
+	}
+
+	assets := commandAssets(dataDir)
+	var originals []string
+	counts := make(map[string]int)
+	for _, row := range records[1:] {
+		if origIdx >= len(row) || strings.TrimSpace(row[origIdx]) == "" ||
+			isSectionRow(header, row, origIdx) || assets[strings.TrimSpace(row[origIdx])] {
+			continue
+		}
+		originals = append(originals, row[origIdx])
+		for _, lang := range langs {
+			if col := indexOfHeader(header, lang.Symbol); col >= 0 && col < len(row) && !isNonTranslatableValue(row[col]) {
+				counts[lang.Symbol]++
+			}
+		}
+	}
+	refSymbol := ""
+	for _, lang := range langs {
+		if counts[lang.Symbol] > counts[refSymbol] {
+			refSymbol = lang.Symbol
+		}
 	}
 
 	csvRel, err := filepath.Rel(root, csvPath)
@@ -177,29 +176,25 @@ func Detect(root, dataDir string) (*Info, bool) {
 		Languages:   langs,
 		Counts:      counts,
 		RefSymbol:   refSymbol,
-		DataDir:     dataDir,
+		Assets:      assets,
 
 		originals: originals,
 	}, true
 }
 
 // originalText junta os textos da coluna "Original" e os conta, ou devolve "" quando a maioria
-// das células guarda ali só a chave (\T[...]) ou outro valor técnico. Marcação e
-// nomes de arquivos saem porque contariam como letras latinas em scriptFits.
-func (info *Info) originalText(assets map[string]bool) (string, int) {
+// das células guarda ali só a chave (\T[...]) ou outro valor técnico. A marcação sai
+// porque contaria como letras latinas em scriptFits.
+func (info *Info) originalText() (string, int) {
 	var text strings.Builder
-	total, prose := 0, 0
+	prose := 0
 	for _, cell := range info.originals {
-		if assets[strings.TrimSpace(cell)] {
-			continue
-		}
-		total++
 		if !isNonTranslatableValue(cell) {
 			prose++
 			text.WriteString(rxMarkup.ReplaceAllString(rpgtext.StripNestedControlCodes(cell), ""))
 		}
 	}
-	if 2*prose <= total {
+	if 2*prose <= len(info.originals) {
 		return "", 0
 	}
 	return text.String(), prose
@@ -210,8 +205,7 @@ func (info *Info) originalText(assets map[string]bool) (string, int) {
 // traduzir de outro idioma sem avisar entregaria ao provedor um texto rotulado errado.
 func (info *Info) NewPlan(srcLang, tgtLang string) (*Plan, error) {
 	target := info.resolveTarget(tgtLang)
-	assets := commandAssets(info.DataDir)
-	original, texts := info.originalText(assets)
+	original, texts := info.originalText()
 	source, ok := info.resolveSource(srcLang, target.Symbol, original, texts)
 	if !ok {
 		var symbols []string
@@ -230,7 +224,6 @@ func (info *Info) NewPlan(srcLang, tgtLang string) (*Plan, error) {
 		Info:         info,
 		SourceSymbol: source,
 		Target:       target,
-		Assets:       assets,
 	}, nil
 }
 
@@ -254,7 +247,7 @@ func (info *Info) resolveSource(srcLang, targetSym, original string, texts int) 
 
 	lang := strings.TrimSpace(srcLang)
 	if lang == "" || strings.EqualFold(lang, "auto") {
-		if counts[info.DefaultLang] >= max(texts/2, 2) {
+		if counts[info.DefaultLang] >= max(texts/2, counts[fullest]/2, 2) {
 			return info.DefaultLang, true
 		}
 		if original != "" {
@@ -317,7 +310,7 @@ func matchSymbol(counts map[string]int, lang string, minEntries int) (string, bo
 // scriptFits indica se a escrita de text é possível para o idioma lang. Só exclui o
 // que a escrita permite excluir: não distingue inglês de espanhol.
 func scriptFits(lang, text string) bool {
-	var kana, han, hangul, letters int
+	var kana, han, hangul, latin, cyrillic, letters int
 	for _, r := range text {
 		switch {
 		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
@@ -326,6 +319,10 @@ func scriptFits(lang, text string) bool {
 			han++
 		case unicode.Is(unicode.Hangul, r):
 			hangul++
+		case unicode.Is(unicode.Latin, r):
+			latin++
+		case unicode.Is(unicode.Cyrillic, r):
+			cyrillic++
 		}
 		if unicode.IsLetter(r) {
 			letters++
@@ -339,6 +336,10 @@ func scriptFits(lang, text string) bool {
 		return 2*han > letters && 10*kana < han
 	case "ko":
 		return 2*hangul > letters
+	case "ru", "uk":
+		return 2*cyrillic > letters
+	case "en", "pt", "es", "fr", "de", "it", "pl", "tr", "vi":
+		return 2*latin > letters
 	}
 	return letters > 0 && 2*(kana+han+hangul) <= letters
 }

@@ -362,7 +362,9 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 		japaneseOriginal = "Original,jp,en\n剣の話,,Sword tale\n薬の話,,\n盾の話,,Shield tale\n"
 		keysOnly         = "Original,jp,en\n\\T[text_1],,Sword tale\n\\T[text_2],,Potion tale\n"
 		chineseOriginal  = "Original,jp,en\n紅色藥水,,Red Potion\n長劍,,Long Sword\n"
-		sparseDefault    = "Original,jp,en\n剣の話,,A\n薬の話,,B\n盾の話,,C\n弓の話,,D\n槍の話,,\n斧の話,,\n杖の話,,\n鎧の話,,\n兜の話,,\n靴の話,,\n"
+		sparseDefault    = "Original,jp,en\n剣の話,剣の話,A\n薬の話,薬の話,B\n盾の話,,C\n弓の話,,D\n槍の話,,\n斧の話,,\n杖の話,,\n鎧の話,,\n兜の話,,\n靴の話,,\n"
+		sparseWithKeys   = "Original,jp,en\n\\T[1],剣だ,A\n\\T[2],盾だ,B\n\\T[3],,C\n\\T[4],,D\n\\T[5],,E\n\\T[6],,F\n"
+		russianOriginal  = "Original,jp,en\nмеч воина,,A\nщит воина,,B\n"
 		sectionsOnly     = "Original,jp,en\n[A],jp_1,en_1\n[B],jp_2,en_2\n\\T[1],,Sword\n\\T[2],,Potion\n"
 		sectionsAndText  = "Original,jp,en\n[A],jp_1,en_1\n[B],jp_2,en_2\n剣の話,,Sword\n薬の話,,Potion\n"
 		markup           = "Original,jp,en\n<color=#ffcc00>鍵</color>だ{{LINEBREAK}}よ,,Key\n開け{{LINEBREAK}}ない,,No\n"
@@ -385,6 +387,9 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 		{"coluna incompleta do idioma pedido", sparseJapanese, "ja", "pt", "jp"},
 		{"Original chinês não é japonês", chineseOriginal, "ja", "pt", ""},
 		{"automático com o idioma padrão incompleto", sparseDefault, "auto", "pt", "Original"},
+		{"automático com chaves e o idioma padrão incompleto", sparseWithKeys, "auto", "pt", "en"},
+		{"Original russo não é francês", russianOriginal, "fr", "pt", ""},
+		{"Original russo é russo", russianOriginal, "ru", "pt", "Original"},
 		{"coluna só com títulos de seção não tem texto", sectionsOnly, "ja", "pt", ""},
 		{"títulos de seção não escondem Original", sectionsAndText, "ja", "pt", "Original"},
 		{"marcação não conta como escrita", markup, "ja", "pt", "Original"},
@@ -392,7 +397,11 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			info, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"), tc.csv)
+			defaultLang := "en"
+			if tc.src == "auto" && tc.tgt == "pt" {
+				defaultLang = "jp"
+			}
+			info, ok := detectGame(t, pluginsWith(t, defaultLang, "jp", "en"), tc.csv)
 			if !ok {
 				t.Fatal("Detect falhou")
 			}
@@ -492,7 +501,7 @@ func TestPictureAndMovieNamesAreNotTranslated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &Extractor{SourceSymbol: plan.SourceSymbol, Target: plan.Target, Assets: plan.Assets}
+	x := &Extractor{SourceSymbol: plan.SourceSymbol, Target: plan.Target, Assets: info.Assets}
 	raw, err := os.ReadFile(filepath.Join(root, "game_messages.csv"))
 	if err != nil {
 		t.Fatal(err)
@@ -671,5 +680,38 @@ func TestSourceErrorDoesNotSuggestTheTarget(t *testing.T) {
 	}
 	if _, err := info.NewPlan("ja", "en"); err == nil || !strings.HasSuffix(err.Error(), ": -)") {
 		t.Errorf("erro = %v, não deveria sugerir a coluna de destino", err)
+	}
+}
+
+// Uma coluna que só repete nomes de imagens não tem o que traduzir: escolhida como
+// origem, o job registraria um idioma sem nenhum texto.
+func TestAColumnOfPictureNamesHasNoText(t *testing.T) {
+	const pictures = "Original,jp,en\ntitle_a,title_a,title_a\ntitle_b,title_b,title_b\ntitle_c,title_c,title_c\n"
+	for name, tc := range map[string]struct{ rows, src, want string }{
+		"Original em japonês": {"剣の話,,Sword\n薬の話,,Potion\n", "ja", "Original"},
+		"automático":          {"剣の話,,Sword\n薬の話,,Potion\n", "auto", "Original"},
+		"Original com chaves": {"\\T[1],,Sword\n\\T[2],,Potion\n", "ja", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, "js/plugins.js", pluginsWith(t, "jp", "jp", "en"))
+			writeFile(t, root, "data/CommonEvents.json", `[{"list":[
+				{"code":231,"parameters":[1,"title_a"]},{"code":231,"parameters":[1,"title_b"]},{"code":231,"parameters":[1,"title_c"]}]}]`)
+			writeFile(t, root, "game_messages.csv", pictures+tc.rows)
+			info, ok := Detect(root, filepath.Join(root, "data"))
+			if !ok {
+				t.Fatal("Detect falhou")
+			}
+			plan, err := info.NewPlan(tc.src, "pt")
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("deveria recusar, mas usaria %q", plan.SourceSymbol)
+				}
+				return
+			}
+			if err != nil || plan.SourceSymbol != tc.want {
+				t.Fatalf("NewPlan = (%+v, %v), want %q", plan, err, tc.want)
+			}
+		})
 	}
 }

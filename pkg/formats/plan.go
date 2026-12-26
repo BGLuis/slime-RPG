@@ -318,7 +318,7 @@ func (p *Plan) addHendrix(info *hendrix.Info, srcLang, tgtLang string) error {
 			PluginName:   info.PluginName,
 			SourceSymbol: hxPlan.SourceSymbol,
 			Target:       hxPlan.Target,
-			Assets:       hxPlan.Assets,
+			Assets:       info.Assets,
 		},
 	}
 	p.Format = hxFmt
