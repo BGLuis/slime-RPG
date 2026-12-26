@@ -197,7 +197,7 @@ func TestDamagedBundleDoesNotStopTheOthers(t *testing.T) {
 		if err := os.CopyFS(root, game); err != nil {
 			t.Fatal(err)
 		}
-		raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+		raw, _, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -552,7 +552,7 @@ func TestClassesInACycleHaveALimitedTree(t *testing.T) {
 		}
 
 		// Os textos das classes que não estão no ciclo continuam sendo lidos.
-		raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+		raw, _, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -647,8 +647,8 @@ func TestGameWithoutAReadableBaseFileIsAnError(t *testing.T) {
 				}
 				t.Fatal(err)
 			}
-			if raw, err := ExtractTranslationJSON(dataDir, 4); err == nil {
-				t.Errorf("ExtractTranslationJSON devolveu %d bytes, esperava um erro", len(raw))
+			if raw, _, err := ExtractTranslation(dataDir, 4); err == nil {
+				t.Errorf("ExtractTranslation devolveu %d bytes, esperava um erro", len(raw))
 			}
 		})
 	}

@@ -193,15 +193,9 @@ type translationJsonSceneName struct {
 	Tags           []any  `json:"Tags"`
 }
 
-// ExtractTranslationJSON lê todos os SerializedFiles e bundles de dataDir e devolve
-// um arquivo JSON compatível com ANToolkit.Localization.TranslationJson.
-func ExtractTranslationJSON(dataDir string, langID int) ([]byte, error) {
-	raw, _, err := ExtractTranslation(dataDir, langID)
-	return raw, err
-}
-
-// ExtractTranslation faz o mesmo que ExtractTranslationJSON e devolve também, em
-// ordem alfabética, as classes que não puderam ser lidas: as que ficaram sem árvore de
+// ExtractTranslation lê todos os SerializedFiles e bundles de dataDir e devolve um
+// arquivo JSON compatível com ANToolkit.Localization.TranslationJson e, em ordem
+// alfabética, as classes que não puderam ser lidas: as que ficaram sem árvore de
 // tipos e as que não tiveram nenhum objeto lido. Um objeto danificado é pulado sem
 // aviso quando outro da classe dele foi lido.
 func ExtractTranslation(dataDir string, langID int) (raw []byte, unreadable []string, err error) {

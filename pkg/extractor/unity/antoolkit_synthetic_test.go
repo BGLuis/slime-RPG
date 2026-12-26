@@ -85,7 +85,7 @@ const syntheticTranslation = `{
   ]
 }`
 
-func TestExtractTranslationJSONFromSyntheticGame(t *testing.T) {
+func TestExtractTranslationFromSyntheticGame(t *testing.T) {
 	root := t.TempDir()
 	if err := os.CopyFS(root, unitytest.Game()); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestExtractTranslationJSONFromSyntheticGame(t *testing.T) {
 // cresce (ECMA-335, II.24.2.6), o que ocorre em jogos grandes. O texto extraído não pode mudar.
 // Cada tabela é testada logo abaixo do limite, no limite e além dele, onde os índices das linhas
 // reais já não cabem em 2 bytes.
-func TestExtractTranslationJSONWithWideTableIndexes(t *testing.T) {
+func TestExtractTranslationWithWideTableIndexes(t *testing.T) {
 	for _, tc := range []struct{ table, bits int }{
 		{0x01, 13}, {0x01, 14}, // TypeRef
 		{0x02, 16},                         // TypeDef
@@ -135,7 +135,7 @@ func TestExtractTranslationJSONWithWideTableIndexes(t *testing.T) {
 }
 
 // No jogo padrão cada DLL alarga no máximo um heap; aqui todas têm a mesma largura.
-func TestExtractTranslationJSONWithHeapSizes(t *testing.T) {
+func TestExtractTranslationWithHeapSizes(t *testing.T) {
 	for _, sizes := range []byte{0, 7} {
 		t.Run(fmt.Sprint(sizes), func(t *testing.T) {
 			checkSyntheticGame(t, writeGameWith(t, func(a *unitytest.Assembly) { a.HeapSizes = sizes }))
@@ -160,7 +160,7 @@ func writeGameWith(t *testing.T, change func(*unitytest.Assembly)) (root string)
 
 // O bundle repete todos os arquivos base, e nada pode sair duas vezes. Fica fora de unitytest.Game
 // porque lá a cópia esconderia um arquivo base que deixasse de ser lido.
-func TestExtractTranslationJSONSkipsTextsRepeatedInBundle(t *testing.T) {
+func TestExtractTranslationSkipsTextsRepeatedInBundle(t *testing.T) {
 	game := unitytest.Game()
 	var files []unitytest.BundleFile
 	for _, name := range []string{"globalgamemanagers", "globalgamemanagers.assets", "level0", "resources.assets"} {
@@ -177,7 +177,7 @@ func TestExtractTranslationJSONSkipsTextsRepeatedInBundle(t *testing.T) {
 }
 
 // O bundle não tem MonoScript nenhum: a classe do diálogo só está em globalgamemanagers.assets.
-func TestExtractTranslationJSONReadsBundleWithScriptInBaseFile(t *testing.T) {
+func TestExtractTranslationReadsBundleWithScriptInBaseFile(t *testing.T) {
 	const text = "The tavern is closed."
 	script := unitytest.PPtr{FileID: 1, PathID: 1} // Asuna.Dialogues.Dialogue
 	line := unitytest.Fields{"t1", false, 0, float32(0), float32(0), text, unitytest.Items{}}
@@ -196,7 +196,7 @@ func TestExtractTranslationJSONReadsBundleWithScriptInBaseFile(t *testing.T) {
 	if err := os.CopyFS(root, game); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := ExtractTranslationJSON(filepath.Join(root, "Game_Data"), 4)
+	raw, _, err := ExtractTranslation(filepath.Join(root, "Game_Data"), 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,9 +230,9 @@ func checkSyntheticGame(t *testing.T, root string) {
 		}
 		checkTypes(t, asm, meta)
 	}
-	raw, err := ExtractTranslationJSON(dataDir, 4)
+	raw, _, err := ExtractTranslation(dataDir, 4)
 	if err != nil {
-		t.Fatalf("ExtractTranslationJSON: %v", err)
+		t.Fatalf("ExtractTranslation: %v", err)
 	}
 	var got, want map[string]any
 	if err := json.Unmarshal(raw, &got); err != nil {
@@ -371,7 +371,7 @@ func TestParseTablesRejectsBrokenStreams(t *testing.T) {
 }
 
 // Uma classe que não está nas DLLs só pode ser lida se o arquivo trouxer a árvore de tipos.
-func TestExtractTranslationJSONWithClassMissingFromAssemblies(t *testing.T) {
+func TestExtractTranslationWithClassMissingFromAssemblies(t *testing.T) {
 	root := writeGameWith(t, func(a *unitytest.Assembly) {
 		a.Types = slices.DeleteFunc(a.Types, func(typ unitytest.Type) bool { return typ.Name == "Asuna.Journal.JournalEntry" })
 	})
