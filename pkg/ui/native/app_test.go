@@ -258,6 +258,7 @@ func TestCancelAsksFirstAndLeavesGameUntouched(t *testing.T) {
 	if h.app.canceling {
 		t.Fatal("cancelou sem confirmação")
 	}
+	h.snapshot("19-confirmar-cancelamento")
 	h.click(i18n.T("gui_cancel_yes"))
 	h.waitFor("cancelamento", func() bool { return h.app.finished })
 	if !errors.Is(h.app.runErr, context.Canceled) || !h.HasText(i18n.T("tui_run_canceled")) {
@@ -328,6 +329,48 @@ func TestFolderWithoutGameCannotProceed(t *testing.T) {
 	if h.HasText(i18n.T("ui_use_game")) || h.app.errMsg() == "" {
 		t.Errorf("pasta sem jogo não deveria avançar: %q", h.Texts())
 	}
+}
+
+// Com a janela fechada antes de o resultado aparecer, a falha só pode sair no terminal.
+func TestShutdownReportsAJobThatFailed(t *testing.T) {
+	failing := func(t *testing.T) *harness {
+		h := newHarness(t)
+		root, mapPath := writeGame(t)
+		var once sync.Once
+		h.app.newProvider = func(session.ProviderParams) (provider.Provider, error) {
+			return occupyingProvider{h.prov, func() { once.Do(func() { occupy(t, mapPath) }) }}, nil
+		}
+		h.configure(root)
+		h.click(i18n.T("ui_btn_translate"))
+		return h
+	}
+	t.Run("resultado não mostrado", func(t *testing.T) {
+		h := failing(t)
+		for h.app.job.Snapshot().Phase != event.PhaseFinished {
+			time.Sleep(time.Millisecond)
+		}
+		if got := stderrOf(t, h.app.shutdown); !strings.HasPrefix(got, "Interrompido: ") || strings.Count(got, "\n") != 1 {
+			t.Errorf("aviso no terminal = %q", got)
+		}
+	})
+	t.Run("resultado já mostrado", func(t *testing.T) {
+		h := failing(t)
+		h.waitFor("fim do job", func() bool { return h.app.finished })
+		if got := stderrOf(t, h.app.shutdown); got != "" {
+			t.Errorf("a janela já mostrou a falha: %q", got)
+		}
+	})
+	t.Run("cancelado pelo usuário", func(t *testing.T) {
+		h := newHarness(t)
+		h.prov.block = true
+		root, _ := writeGame(t)
+		h.configure(root)
+		h.click(i18n.T("ui_btn_translate"))
+		<-h.prov.entered
+		if got := stderrOf(t, h.app.shutdown); got != "" {
+			t.Errorf("fechar a janela cancela a tradução, e isso não é uma falha: %q", got)
+		}
+	})
 }
 
 func TestShutdownWaitsForRunningJob(t *testing.T) {
