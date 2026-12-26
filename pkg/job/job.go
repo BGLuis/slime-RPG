@@ -15,6 +15,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/formats"
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
+	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/model"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 	"github.com/BGLuis/slime-rpg/pkg/workspace"
@@ -68,14 +69,18 @@ type Job struct {
 	metaPath      string
 
 	// Estado da revisão, válido enquanto o job existir.
-	writeMu   sync.Mutex         // serializa WriteCorrections
-	originals []*extractedFile   // arquivos com texto do último Run gravado, com o conteúdo original
-	cached    map[uniqueKey]bool // textos que o Run resolveu pela memória
-	corrected map[string]bool    // id do segmento corrigido -> falta gravar no jogo
-	blocked   error              // por que as correções não podem ir para o jogo; nil se podem
-	format    formats.Format     // formato do último Run gravado
-	inPlace   bool               // o último Run gravou na própria pasta do jogo
-	recheck   bool               // o jogo foi alterado fora do job depois do Run
+	writeMu   sync.Mutex               // serializa WriteCorrections
+	originals []*extractedFile         // arquivos com texto do último Run gravado, com o conteúdo original
+	shared    []*extractedFile         // arquivos que o Run pulou e que têm textos em comum com originals
+	hidden    map[string]bool          // textos cuja tradução já está no original de um arquivo pulado
+	marked    map[string]metadata.File // arquivos que markPending marcou, como estavam no metadado
+	cached    map[uniqueKey]bool       // textos que o Run resolveu pela memória
+	corrected map[string]bool          // id do segmento corrigido -> falta gravar no jogo
+	blocked   error                    // por que as correções não podem ir para o jogo; nil se podem
+	format    formats.Format           // formato do último Run gravado
+	inPlace   bool                     // o último Run gravou na própria pasta do jogo
+	outputDir string                   // pasta em que o último Run gravou
+	recheck   bool                     // o jogo foi alterado fora do job depois do Run
 }
 
 // NewJob cria um novo orquestrador para a configuração fornecida.
@@ -247,6 +252,10 @@ func (j *Job) Run(ctx context.Context) (err error) {
 
 	j.setPhase(event.PhaseCommitting, i18n.T("job_preparing"))
 	statuses := j.inject(ws, extracted, translations, cached)
+	shared, sharedErr := j.skippedWithSameText(ctx, ws, plan, backupDir, extracted)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	j.repack(plan, ws)
 
 	if j.cfg.Review != nil && !j.cfg.Review(ws.ProcessDir()) {
@@ -259,6 +268,7 @@ func (j *Job) Run(ctx context.Context) (err error) {
 		return fmt.Errorf("failed to commit translated files: %w", err)
 	}
 	j.keepOriginals(ws, plan, extracted, cached)
+	j.keepShared(shared, sharedErr)
 
 	j.setPhase(event.PhaseCommitting, i18n.T("job_metadata"))
 	j.recordMetadata(ws, plan, det, backupDir, statuses)

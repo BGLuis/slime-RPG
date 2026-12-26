@@ -285,43 +285,302 @@ func TestWriteCorrectionsRefusesAContainerInASeparateOutput(t *testing.T) {
 	}
 }
 
-// Com arquivos fora do job, a chave "祝福" de um deles ficaria com o texto antigo:
-// a correção espera, na memória, uma tradução completa.
-func TestGodotCorrectionAfterAPartialRunWaitsForAFullRun(t *testing.T) {
-	game := filepath.Join(t.TempDir(), "Iria")
+// correctionsSkippedGodot traduz um jogo Godot e roda de novo só data/menu.json, cujo
+// texto "祝福" é também chave de data/pages.json. between roda entre as duas execuções.
+func correctionsSkippedGodot(t *testing.T, between func(game string, mem *memory.TranslationMemory)) (j *Job, game string, mem *memory.TranslationMemory) {
+	t.Helper()
+	game = filepath.Join(t.TempDir(), "Iria")
 	correctionsWriteFiles(t, game, map[string]string{"Game.pck": string(godottest.Pack(0,
 		godottest.File{Path: "data/menu.json", Data: []byte(`{"page":"祝福"}`)},
+		godottest.File{Path: "data/other.json", Data: []byte(`{"text":"勇者がいた。"}`)},
 		godottest.File{Path: "data/pages.json", Data: []byte(`{"祝福":"遠い昔。"}`)},
 	))})
 	cfg := baseConfig(game)
-	mem := newMemory(t)
+	mem = newMemory(t)
 	correctionsRun(t, cfg, mem)
-	meta := metadata.Load(game)
-	entry := meta.Files["data/menu.json"]
-	entry.Status = metadata.StatusPartial
-	meta.Files["data/menu.json"] = entry
-	if _, err := metadata.Save(game, meta); err != nil {
-		t.Fatal(err)
+	correctionsMarkPartial(t, game, "data/menu.json")
+	if between != nil {
+		between(game, mem)
 	}
+	cfg.Incremental = true
+	j = correctionsRun(t, cfg, mem)
+	if files := j.Snapshot().Files; len(files) != 1 || files[0].Path != "data/menu.json" {
+		t.Fatalf("a incremental deveria refazer só data/menu.json: %+v", files)
+	}
+	return j, game, mem
+}
 
+func correctionsCheckPack(t *testing.T, game string, want map[string]string) {
+	t.Helper()
+	for rel, text := range want {
+		if got := correctionsReadPack(t, filepath.Join(game, "Game.pck"), rel); got != text {
+			t.Errorf("%s = %s, quer %s", rel, got, text)
+		}
+	}
+}
+
+func TestGodotCorrectionReachesTheFilesTheRunSkipped(t *testing.T) {
+	j, game, mem := correctionsSkippedGodot(t, nil)
+	before := correctionsHashes(t, game)
+	for _, text := range []string{"Bênção", "Graça"} {
+		correctionsApply(t, j, "祝福", text)
+		correctionsWrite(t, j, 2)
+		correctionsCheckPack(t, game, map[string]string{
+			"data/menu.json":  `{"page":"` + text + `"}`,
+			"data/pages.json": `{"` + text + `":"PT[遠い昔。]"}`,
+			"data/other.json": `{"text":"PT[勇者がいた。]"}`,
+		})
+	}
+	if correctionsHashes(t, game)["data/other.json"] != before["data/other.json"] {
+		t.Error("o arquivo sem o texto corrigido mudou")
+	}
+	cfg := baseConfig(game)
+	cfg.Incremental = true
+	if files := correctionsRun(t, cfg, mem).Snapshot().Files; len(files) != 0 {
+		t.Errorf("não sobrou nada para a próxima incremental: %+v", files)
+	}
+}
+
+// O programa pode fechar antes da gravação: a incremental seguinte precisa refazer
+// também os arquivos pulados, ou a chave deixaria de casar com o valor.
+func TestUnwrittenGodotCorrectionReachesTheSkippedFilesInTheNextRun(t *testing.T) {
+	j, game, mem := correctionsSkippedGodot(t, nil)
+	correctionsApply(t, j, "祝福", "Bênção")
+	cfg := baseConfig(game)
+	cfg.Incremental = true
+	correctionsRun(t, cfg, mem)
+	correctionsCheckPack(t, game, map[string]string{
+		"data/menu.json":  `{"page":"Bênção"}`,
+		"data/pages.json": `{"Bênção":"PT[遠い昔。]"}`,
+	})
+}
+
+// Sem saber refazer data/pages.json como está no jogo, gravar a correção trocaria
+// outros textos dele ou quebraria a busca pela chave: ela espera, na memória, uma
+// tradução completa.
+func TestGodotCorrectionWaitsForAFullRunWhenASkippedFileCannotBeRebuilt(t *testing.T) {
+	for name, between := range map[string]func(t *testing.T, game string, mem *memory.TranslationMemory){
+		"memória mudada": func(t *testing.T, _ string, mem *memory.TranslationMemory) {
+			if err := mem.LockTerm(context.Background(), "ja", "pt", "manual", "遠い昔。", "Há muito tempo."); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"arquivo editado": func(t *testing.T, game string, _ *memory.TranslationMemory) {
+			correctionsWriteFiles(t, game, map[string]string{"data/pages.json": `{"PT[祝福]":"Era uma vez."}`})
+		},
+		"arquivo sem o texto editado": func(t *testing.T, game string, _ *memory.TranslationMemory) {
+			correctionsWriteFiles(t, game, map[string]string{"data/other.json": `{"text":"PT[祝福]"}`})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j, game, mem := correctionsSkippedGodot(t, func(game string, mem *memory.TranslationMemory) { between(t, game, mem) })
+			before := correctionsHashes(t, game)
+			correctionsApply(t, j, "祝福", "Bênção")
+			if _, err := j.WriteCorrections(context.Background()); !errors.Is(err, ErrNeedsFullRun) {
+				t.Errorf("err = %v, esperava ErrNeedsFullRun", err)
+			}
+			cfg := baseConfig(game)
+			cfg.Incremental = true
+			correctionsRun(t, cfg, mem)
+			if !maps.Equal(before, correctionsHashes(t, game)) {
+				t.Error("nem a recusa nem a incremental seguinte podem mudar só parte dos arquivos")
+			}
+		})
+	}
+	t.Run("a tradução completa muda os dois", func(t *testing.T) {
+		j, game, mem := correctionsSkippedGodot(t, func(_ string, mem *memory.TranslationMemory) {
+			if err := mem.LockTerm(context.Background(), "ja", "pt", "manual", "遠い昔。", "Há muito tempo."); err != nil {
+				t.Fatal(err)
+			}
+		})
+		correctionsApply(t, j, "祝福", "Bênção")
+		correctionsRun(t, baseConfig(game), mem)
+		correctionsCheckPack(t, game, map[string]string{
+			"data/menu.json":  `{"page":"Bênção"}`,
+			"data/pages.json": `{"Bênção":"Há muito tempo."}`,
+		})
+	})
+}
+
+// Com o backup criado só depois de uma tradução sem backup, o "original" de
+// data/pages.json já é a tradução, no todo ou em parte: o texto em comum não aparece
+// nele, e gravar a correção só no arquivo novo quebraria a busca pela chave.
+func TestGodotCorrectionWaitsForAFullRunWhenTheBackupIsATranslation(t *testing.T) {
+	for name, between := range map[string]func(t *testing.T, cfg Config, mem *memory.TranslationMemory){
+		"backup na execução do arquivo novo": func(*testing.T, Config, *memory.TranslationMemory) {},
+		"tradução completa com backup": func(t *testing.T, cfg Config, mem *memory.TranslationMemory) {
+			cfg.BackupEnabled = true
+			correctionsRun(t, cfg, mem)
+		},
+		"tradução terminada com backup": func(t *testing.T, cfg Config, mem *memory.TranslationMemory) {
+			correctionsWriteFiles(t, cfg.GamePath, map[string]string{"data/pages.json": `{"Bencao":"遠い昔。"}`})
+			meta := metadata.Load(cfg.GamePath)
+			meta.Files["data/pages.json"] = metadata.File{
+				TranslatedSHA256: metadata.SHA256File(filepath.Join(cfg.GamePath, "data", "pages.json")),
+				Status:           metadata.StatusPartial,
+			}
+			if _, err := metadata.Save(cfg.GamePath, meta); err != nil {
+				t.Fatal(err)
+			}
+			cfg.BackupEnabled, cfg.Incremental = true, true
+			correctionsRun(t, cfg, mem)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			game := filepath.Join(t.TempDir(), "Iria")
+			pages := godottest.File{Path: "data/pages.json", Data: []byte(`{"祝福":"遠い昔。"}`)}
+			correctionsWriteFiles(t, game, map[string]string{"Game.pck": string(godottest.Pack(0, pages))})
+			mem := newMemory(t)
+			correctionsLock(t, mem, map[string]string{"祝福": "Bencao", "遠い昔。": "Ha muito tempo."})
+			cfg := baseConfig(game)
+			cfg.BackupEnabled = false
+			correctionsRun(t, cfg, mem)
+			between(t, cfg, mem)
+
+			correctionsWriteFiles(t, game, map[string]string{"Game.pck": string(godottest.Pack(0,
+				godottest.File{Path: "data/new.json", Data: []byte(`{"page":"祝福"}`)}, pages))})
+			cfg.BackupEnabled, cfg.Incremental = true, true
+			j := correctionsRun(t, cfg, mem)
+			if files := j.Snapshot().Files; len(files) != 1 || files[0].Path != "data/new.json" {
+				t.Fatalf("a incremental deveria traduzir só data/new.json: %+v", files)
+			}
+			before := correctionsHashes(t, game)
+			correctionsApply(t, j, "祝福", "Graca")
+			if _, err := j.WriteCorrections(context.Background()); !errors.Is(err, ErrNeedsFullRun) {
+				t.Errorf("err = %v, esperava ErrNeedsFullRun", err)
+			}
+			correctionsRun(t, cfg, mem)
+			if !maps.Equal(before, correctionsHashes(t, game)) {
+				t.Error("nem a recusa nem a incremental seguinte podem mudar só parte dos arquivos")
+			}
+		})
+	}
+}
+
+func correctionsLock(t *testing.T, mem *memory.TranslationMemory, terms map[string]string) {
+	t.Helper()
+	for source, target := range terms {
+		if err := mem.LockTerm(context.Background(), "ja", "pt", "manual", source, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Um arquivo que o usuário mandou deixar como está também é igual ao original, e isso
+// não pode impedir as correções dos outros.
+func TestGodotCorrectionAcceptsASkippedFileKeptAsTheOriginal(t *testing.T) {
+	game := filepath.Join(t.TempDir(), "Iria")
+	correctionsWriteFiles(t, game, map[string]string{"Game.pck": string(godottest.Pack(0,
+		godottest.File{Path: "data/menu.json", Data: []byte(`{"page":"祝福"}`)},
+		godottest.File{Path: "data/name.json", Data: []byte(`{"name":"愛"}`)},
+	))})
+	mem := newMemory(t)
+	correctionsLock(t, mem, map[string]string{"愛": "愛"})
+	cfg := baseConfig(game)
+	correctionsRun(t, cfg, mem)
+	correctionsMarkPartial(t, game, "data/menu.json")
 	cfg.Incremental = true
 	j := correctionsRun(t, cfg, mem)
 	correctionsApply(t, j, "祝福", "Bênção")
-	if _, err := j.WriteCorrections(context.Background()); !errors.Is(err, ErrNeedsFullRun) {
-		t.Errorf("err = %v, esperava ErrNeedsFullRun", err)
+	correctionsWrite(t, j, 1)
+	correctionsCheckPack(t, game, map[string]string{"data/menu.json": `{"page":"Bênção"}`, "data/name.json": `{"name":"愛"}`})
+}
+
+func correctionsMarkPartial(t *testing.T, game, rel string) {
+	t.Helper()
+	meta := metadata.Load(game)
+	entry := meta.Files[rel]
+	entry.Status = metadata.StatusPartial
+	meta.Files[rel] = entry
+	if _, err := metadata.Save(game, meta); err != nil {
+		t.Fatal(err)
 	}
+}
+
+// A revisão pode ficar aberta por muito tempo: uma edição à mão feita nesse meio-tempo
+// num arquivo que a execução pulou não pode ser trocada pelo texto da memória.
+func TestGodotCorrectionKeepsAnEditMadeAfterTheRun(t *testing.T) {
+	edited := map[string]string{"data/pages.json": `{"PT[祝福]":"Editado à mão."}`}
+	for name, steps := range map[string]func(t *testing.T, j *Job, game string){
+		"antes da correção": func(t *testing.T, j *Job, game string) {
+			correctionsWriteFiles(t, game, edited)
+			correctionsApply(t, j, "祝福", "Bênção")
+		},
+		"depois da correção": func(t *testing.T, j *Job, game string) {
+			correctionsApply(t, j, "祝福", "Bênção")
+			correctionsWriteFiles(t, game, edited)
+		},
+		"depois de uma gravação": func(t *testing.T, j *Job, game string) {
+			correctionsApply(t, j, "祝福", "Graça")
+			correctionsWrite(t, j, 2)
+			correctionsWriteFiles(t, game, edited)
+			correctionsApply(t, j, "祝福", "Bênção")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j, game, mem := correctionsSkippedGodot(t, nil)
+			steps(t, j, game)
+			menu := read(t, filepath.Join(game, "data", "menu.json"))
+			for range 2 {
+				if _, err := j.WriteCorrections(context.Background()); !errors.Is(err, ErrNeedsFullRun) {
+					t.Errorf("err = %v, esperava ErrNeedsFullRun", err)
+				}
+			}
+			cfg := baseConfig(game)
+			cfg.Incremental = true
+			correctionsRun(t, cfg, mem)
+			if got := read(t, filepath.Join(game, "data", "pages.json")); got != edited["data/pages.json"] {
+				t.Errorf("a edição foi trocada: %s", got)
+			}
+			if got := read(t, filepath.Join(game, "data", "menu.json")); got != menu {
+				t.Errorf("só um dos arquivos mudou: %s", got)
+			}
+		})
+	}
+}
+
+// Depois de uma gravação que parou no meio, a recusa não pode devolver ao metadado o
+// hash antigo dos arquivos já trocados: a tradução completa os tomaria por editados à
+// mão, leria a tradução como original e deixaria neles o texto anterior.
+func TestFullRunRepairsAGodotGameAfterAnInterruptedWriteAndARefusal(t *testing.T) {
+	game := filepath.Join(t.TempDir(), "Iria")
+	var files []godottest.File
+	for _, name := range []string{"a", "b", "c", "d"} {
+		files = append(files, godottest.File{Path: "data/" + name + ".json", Data: []byte(`{"page":"祝福"}`)})
+	}
+	correctionsWriteFiles(t, game, map[string]string{"Game.pck": string(godottest.Pack(0, files...))})
+	mem := newMemory(t)
+	cfg := baseConfig(game)
 	correctionsRun(t, cfg, mem)
-	pck := filepath.Join(game, "Game.pck")
-	if got := correctionsReadPack(t, pck, "data/menu.json"); got != `{"page":"PT[祝福]"}` {
-		t.Errorf("a incremental não pode mudar só o valor: %s", got)
+	correctionsMarkPartial(t, game, "data/a.json")
+	cfg.Incremental = true
+	j := correctionsRun(t, cfg, mem)
+
+	correctionsApply(t, j, "祝福", "Dom")
+	blocked := filepath.Join(game, "data", "c.json")
+	saved := read(t, blocked)
+	j.bus = &correctionsBus{Bus: j.bus, hook: func(_ event.EventType, data any) {
+		if f, ok := data.(event.FileStatusEvent); ok && f.File == "data/a.json" {
+			if err := errors.Join(os.Remove(blocked), os.MkdirAll(filepath.Join(blocked, "x"), 0o755)); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	if _, err := j.WriteCorrections(context.Background()); err == nil {
+		t.Fatal("a gravação deveria parar em data/c.json")
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	correctionsWriteFiles(t, game, map[string]string{"data/c.json": saved, "data/d.json": `{"page":"Editado"}`})
+	correctionsApply(t, j, "祝福", "Graça")
+	if _, err := j.WriteCorrections(context.Background()); !errors.Is(err, ErrNeedsFullRun) {
+		t.Fatalf("err = %v, esperava ErrNeedsFullRun", err)
 	}
 
-	cfg.Incremental = false
-	correctionsRun(t, cfg, mem)
-	value, key := correctionsReadPack(t, pck, "data/menu.json"), correctionsReadPack(t, pck, "data/pages.json")
-	if value != `{"page":"Bênção"}` || key != `{"Bênção":"PT[遠い昔。]"}` {
-		t.Errorf("a tradução completa deveria mudar os dois: %s %s", value, key)
-	}
+	correctionsRun(t, baseConfig(game), mem)
+	want := `{"page":"Graça"}`
+	correctionsCheckPack(t, game, map[string]string{"data/a.json": want, "data/b.json": want, "data/c.json": want})
 }
 
 // O Godot busca {"page": "祝福"} na chave "祝福": corrigir só um dos dois faria

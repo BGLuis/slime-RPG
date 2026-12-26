@@ -22,10 +22,11 @@ type extractedFile struct {
 	segments []*model.Segment
 	err      error
 
-	first    int             // posição do primeiro segmento em Job.segments
+	first    int             // posição do primeiro segmento em Job.segments; notShown num arquivo de Job.shared
 	reviewed map[string]bool // segmentos cuja tradução o usuário decidiu na revisão
 	guarded  map[string]bool // segmentos que a proteção pré-injeção devolveu ao original
 	pending  []string        // ids, em Job.segments, das correções a gravar
+	inGame   string          // hash do arquivo no jogo, só em Job.shared
 }
 
 // incrementalFiles devolve só os arquivos cujo estado no metadado exige nova

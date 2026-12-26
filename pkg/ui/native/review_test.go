@@ -16,6 +16,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/job"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
+	"github.com/BGLuis/slime-rpg/pkg/metadata"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/egoist/mygo/ui"
@@ -794,14 +795,24 @@ func TestKeyboardChoosesTheTextToReview(t *testing.T) {
 }
 
 // reviewingSkippedGodot abre a revisão da segunda tradução de um jogo Godot, que
-// refaz só o arquivo parcial da primeira.
+// pula um arquivo com o mesmo texto, editado fora do Slime.
 func reviewingSkippedGodot(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
-	h.prov.skip = []string{titleLine}
-	h.configure(writeGodotGame(t, mapLine, titleLine))
+	root := writeGodotGame(t, titleLine, titleLine)
+	h.configure(root)
 	h.click(i18n.T("ui_btn_translate"))
 	h.waitFor("fim do job", func() bool { return h.app.finished })
+	meta := metadata.Load(root)
+	entry := meta.Files["data/001.json"]
+	entry.Status = metadata.StatusPartial
+	meta.Files["data/001.json"] = entry
+	if _, err := metadata.Save(root, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", "000.json"), []byte(`{"text":"Aventura"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	h.click(i18n.T("gui_back"))
 	h.waitFor("estimativa", func() bool { return !h.app.estimating && h.app.estimate != nil })
 	if got := h.app.estimate; got.FilesToProcess != 1 || got.FilesTotal != 2 {
