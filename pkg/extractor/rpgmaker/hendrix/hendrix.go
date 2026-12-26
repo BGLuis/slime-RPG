@@ -183,10 +183,10 @@ func Detect(root, dataDir string) (*Info, bool) {
 	}, true
 }
 
-// originalText junta os textos da coluna "Original", ou devolve "" quando a maioria
+// originalText junta os textos da coluna "Original" e os conta, ou devolve "" quando a maioria
 // das células guarda ali só a chave (\T[...]) ou outro valor técnico. Marcação e
 // nomes de arquivos saem porque contariam como letras latinas em scriptFits.
-func (info *Info) originalText(assets map[string]bool) string {
+func (info *Info) originalText(assets map[string]bool) (string, int) {
 	var text strings.Builder
 	total, prose := 0, 0
 	for _, cell := range info.originals {
@@ -200,9 +200,9 @@ func (info *Info) originalText(assets map[string]bool) string {
 		}
 	}
 	if 2*prose <= total {
-		return ""
+		return "", 0
 	}
-	return text.String()
+	return text.String(), prose
 }
 
 // NewPlan resolve a coluna-fonte e a entrada de idioma alvo para o par (srcLang, tgtLang).
@@ -211,7 +211,8 @@ func (info *Info) originalText(assets map[string]bool) string {
 func (info *Info) NewPlan(srcLang, tgtLang string) (*Plan, error) {
 	target := info.resolveTarget(tgtLang)
 	assets := commandAssets(info.DataDir)
-	source, ok := info.resolveSource(srcLang, target.Symbol, info.originalText(assets))
+	original, texts := info.originalText(assets)
+	source, ok := info.resolveSource(srcLang, target.Symbol, original, texts)
 	if !ok {
 		var symbols []string
 		for sym := range info.Counts {
@@ -233,9 +234,10 @@ func (info *Info) NewPlan(srcLang, tgtLang string) (*Plan, error) {
 	}, nil
 }
 
-// resolveSource não pode depender do que uma tradução anterior deixou na tabela: a
-// execução seguinte escolheria outra coluna, talvez a que o próprio Slime gerou.
-func (info *Info) resolveSource(srcLang, targetSym, original string) (string, bool) {
+// resolveSource evita as colunas que uma tradução anterior criou: em "auto", elas só
+// servem de origem quando nem o idioma padrão nem "Original" têm texto. texts é
+// quantas células de "Original" compõem original.
+func (info *Info) resolveSource(srcLang, targetSym, original string, texts int) (string, bool) {
 	counts := make(map[string]int, len(info.Counts))
 	fullest := ""
 	for _, l := range info.Languages {
@@ -252,7 +254,7 @@ func (info *Info) resolveSource(srcLang, targetSym, original string) (string, bo
 
 	lang := strings.TrimSpace(srcLang)
 	if lang == "" || strings.EqualFold(lang, "auto") {
-		if counts[info.DefaultLang] > 1 {
+		if counts[info.DefaultLang] >= max(texts/2, 2) {
 			return info.DefaultLang, true
 		}
 		if original != "" {
@@ -261,12 +263,13 @@ func (info *Info) resolveSource(srcLang, targetSym, original string) (string, bo
 		return fullest, fullest != ""
 	}
 
-	// Uma coluna incompleta só perde para "Original" quando há indício de que ela está
-	// no idioma pedido; entre línguas de escrita latina, só o idioma padrão o dá.
+	// Uma coluna incompleta só perde para "Original" quando a escrita prova o idioma
+	// dela. Nos demais casos "Original" pode ser outra língua de mesma escrita.
 	fits := original != "" && scriptFits(lang, original)
+	base, _, _ := strings.Cut(canonicalLang(lang), "-")
 	enough := 1
-	if fits && (isCJKLang(lang) || canonicalLang(info.DefaultLang) == canonicalLang(lang)) {
-		enough = max(len(info.originals)/2, 2)
+	if fits && (base == "ja" || base == "ko") {
+		enough = max(texts/2, 1)
 	}
 	if sym, ok := matchSymbol(counts, lang, enough); ok {
 		return sym, true
@@ -331,7 +334,7 @@ func scriptFits(lang, text string) bool {
 	base, _, _ := strings.Cut(canonicalLang(lang), "-")
 	switch base {
 	case "ja":
-		return 2*(kana+han) > letters
+		return 2*(kana+han) > letters && 10*kana >= han
 	case "zh":
 		return 2*han > letters && 10*kana < han
 	case "ko":

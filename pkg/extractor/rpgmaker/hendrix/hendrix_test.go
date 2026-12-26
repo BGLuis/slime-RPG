@@ -361,6 +361,8 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 	const (
 		japaneseOriginal = "Original,jp,en\n剣の話,,Sword tale\n薬の話,,\n盾の話,,Shield tale\n"
 		keysOnly         = "Original,jp,en\n\\T[text_1],,Sword tale\n\\T[text_2],,Potion tale\n"
+		chineseOriginal  = "Original,jp,en\n紅色藥水,,Red Potion\n長劍,,Long Sword\n"
+		sparseDefault    = "Original,jp,en\n剣の話,,A\n薬の話,,B\n盾の話,,C\n弓の話,,D\n槍の話,,\n斧の話,,\n杖の話,,\n鎧の話,,\n兜の話,,\n靴の話,,\n"
 		sectionsOnly     = "Original,jp,en\n[A],jp_1,en_1\n[B],jp_2,en_2\n\\T[1],,Sword\n\\T[2],,Potion\n"
 		sectionsAndText  = "Original,jp,en\n[A],jp_1,en_1\n[B],jp_2,en_2\n剣の話,,Sword\n薬の話,,Potion\n"
 		markup           = "Original,jp,en\n<color=#ffcc00>鍵</color>だ{{LINEBREAK}}よ,,Key\n開け{{LINEBREAK}}ない,,No\n"
@@ -381,6 +383,8 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 		{"automático não usa o destino", japaneseOriginal, "auto", "en", "Original"},
 		{"automático sem outra coluna", keysOnly, "auto", "en", ""},
 		{"coluna incompleta do idioma pedido", sparseJapanese, "ja", "pt", "jp"},
+		{"Original chinês não é japonês", chineseOriginal, "ja", "pt", ""},
+		{"automático com o idioma padrão incompleto", sparseDefault, "auto", "pt", "Original"},
 		{"coluna só com títulos de seção não tem texto", sectionsOnly, "ja", "pt", ""},
 		{"títulos de seção não escondem Original", sectionsAndText, "ja", "pt", "Original"},
 		{"marcação não conta como escrita", markup, "ja", "pt", "Original"},
@@ -409,14 +413,17 @@ func TestSourceIsNeverAnotherLanguage(t *testing.T) {
 // Uma coluna do idioma pedido com menos da metade dos textos perde para a coluna
 // "Original", que tem todos.
 func TestOriginalBeatsAnIncompleteColumn(t *testing.T) {
-	info, ok := detectGame(t, pluginsWith(t, "en", "jp", "en"),
-		"Original,jp,en\n剣の話,剣の話,A\n薬の話,薬の話,B\n盾の話,,C\n弓の話,,D\n槍の話,,E\n斧の話,,F\n")
-	if !ok {
-		t.Fatal("Detect falhou")
-	}
-	plan, err := info.NewPlan("ja", "pt")
-	if err != nil || plan.SourceSymbol != "Original" {
-		t.Fatalf("NewPlan = (%+v, %v), want Original", plan, err)
+	for src, tc := range map[string]struct{ symbol, table string }{
+		"ja": {"jp", "Original,jp,en\n剣の話,剣の話,A\n薬の話,薬の話,B\n盾の話,,C\n弓の話,,D\n槍の話,,E\n斧の話,,F\n"},
+		"ko": {"kr", "Original,kr,en\n검이다,검이다,A\n약이다,약이다,B\n방패다,,C\n활이다,,D\n창이다,,E\n도끼다,,F\n"},
+	} {
+		info, ok := detectGame(t, pluginsWith(t, "en", tc.symbol, "en"), tc.table)
+		if !ok {
+			t.Fatal("Detect falhou")
+		}
+		if plan, err := info.NewPlan(src, "pt"); err != nil || plan.SourceSymbol != "Original" {
+			t.Errorf("%s: NewPlan = (%+v, %v), want Original", src, plan, err)
+		}
 	}
 }
 
@@ -603,17 +610,39 @@ func TestChineseColumnNames(t *testing.T) {
 	}
 }
 
-// Uma coluna espanhola incompleta ainda é espanhol; "Original" em inglês não é.
-func TestIncompleteLatinColumn(t *testing.T) {
-	const table = "Original,fr,es\nSword,Epee,Espada\nShield,Bouclier,\nPotion,Boisson,\nBow,Arc,\nAxe,Hache,\n"
-	for defaultLang, want := range map[string]string{"fr": "es", "es": "Original"} {
-		info, ok := detectGame(t, pluginsWith(t, defaultLang, "fr", "es"), table)
-		if !ok {
-			t.Fatal("Detect falhou")
-		}
-		if plan, err := info.NewPlan("es", "de"); err != nil || plan.SourceSymbol != want {
-			t.Errorf("padrão %s: (%+v, %v), want %q", defaultLang, plan, err, want)
-		}
+// A escrita não distingue espanhol de inglês, nem chinês simplificado de tradicional:
+// uma coluna incompleta do idioma pedido ainda é a única que certamente está nele.
+func TestIncompleteColumnBeatsAnAmbiguousOriginal(t *testing.T) {
+	for name, tc := range map[string]struct{ symbol, src, table string }{
+		"espanhol": {"es", "es", "Original,fr,es\nSword,Epee,Espada\nShield,Bouclier,\nPotion,Boisson,\nBow,Arc,\nAxe,Hache,\n"},
+		"chinês":   {"cn", "zh-CN", "Original,fr,cn\n長劍,Epee,长剑\n圓盾,Bouclier,\n藥水,Boisson,\n長弓,Arc,\n戰斧,Hache,\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			info, ok := detectGame(t, pluginsWith(t, tc.symbol, "fr", tc.symbol), tc.table)
+			if !ok {
+				t.Fatal("Detect falhou")
+			}
+			if plan, err := info.NewPlan(tc.src, "de"); err != nil || plan.SourceSymbol != tc.symbol {
+				t.Errorf("NewPlan = (%+v, %v), want %q", plan, err, tc.symbol)
+			}
+		})
+	}
+}
+
+// Nomes de arquivos ficam em branco na coluna do idioma e não a tornam incompleta.
+func TestFileNamesDoNotMakeAColumnIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "js/plugins.js", pluginsWith(t, "en", "jp", "en"))
+	writeFile(t, root, "data/CommonEvents.json", `[{"list":[
+		{"code":231,"parameters":[1,"pic_a"]},{"code":231,"parameters":[1,"pic_b"]},{"code":231,"parameters":[1,"pic_c"]}]}]`)
+	writeFile(t, root, "game_messages.csv",
+		"Original,jp,en\npic_a,,x\npic_b,,x\npic_c,,x\nc1.png,,x\nc2.png,,x\n剣の話だ,剣の話です,A\n薬の話だ,薬の話です,B\n盾の話だ,,C\n弓の話だ,,D\n")
+	info, ok := Detect(root, filepath.Join(root, "data"))
+	if !ok {
+		t.Fatal("Detect falhou")
+	}
+	if plan, err := info.NewPlan("ja", "pt"); err != nil || plan.SourceSymbol != "jp" {
+		t.Errorf("NewPlan = (%+v, %v), want jp", plan, err)
 	}
 }
 
