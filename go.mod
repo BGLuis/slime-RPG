@@ -6,7 +6,7 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/charmbracelet/x/ansi v0.12.1
-	github.com/chromedp/cdproto v0.162.0
+	github.com/chromedp/cdproto v0.162.3
 	github.com/chromedp/chromedp v0.24.8
 	github.com/dop251/goja v0.0.0-20261122185237-35fdc4b88e39
 	github.com/egoist/mygo v0.11.1
