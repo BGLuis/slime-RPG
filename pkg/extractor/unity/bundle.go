@@ -258,40 +258,46 @@ func readUnityFSInternal(data []byte, skipResources bool) (*UnityFSArchive, erro
 		}
 	}
 
-	decompCache := make([][]byte, len(blocks))
 	for i, b := range blocks {
 		if !needBlock[i] {
 			continue
 		}
-		cEnd := blockCompStart[i] + int(b.compressedSize)
-		if cEnd > len(data) {
+		if blockCompStart[i]+int(b.compressedSize) > len(data) {
 			return nil, errOutOfBounds
 		}
-		out, err := decompressBundleBlock(data[blockCompStart[i]:cEnd], int(b.uncompressedSize), int(b.flags&0x3F))
+		// O tamanho vem do arquivo, e as entradas são alocadas antes de descompactar.
+		if int64(b.uncompressedSize) > lz4.MaxRatio*int64(b.compressedSize) {
+			return nil, fmt.Errorf("block %d claims %d bytes: %w", i, b.uncompressedSize, errOutOfBounds)
+		}
+	}
+
+	entries := make([]UnityFSEntry, len(wantNodes))
+	for i, n := range wantNodes {
+		entries[i] = UnityFSEntry{Path: n.path, Flags: n.flags, Data: make([]byte, n.size)}
+	}
+	// Cada bloco é copiado e descartado: guardar todos dobraria a memória de um
+	// data.unity3d, que descompactado passa de 1 GB.
+	for i, b := range blocks {
+		if !needBlock[i] {
+			continue
+		}
+		cStart := blockCompStart[i]
+		out, err := decompressBundleBlock(data[cStart:cStart+int(b.compressedSize)], int(b.uncompressedSize), int(b.flags&0x3F))
 		if err != nil {
 			return nil, fmt.Errorf("decompress block %d: %w", i, err)
 		}
 		if len(out) != int(b.uncompressedSize) {
 			return nil, fmt.Errorf("block %d has %d bytes, expected %d: %w", i, len(out), b.uncompressedSize, errOutOfBounds)
 		}
-		decompCache[i] = out
-	}
-
-	entries := make([]UnityFSEntry, 0, len(wantNodes))
-	for _, n := range wantNodes {
-		buf := make([]byte, n.size)
-		nEnd := n.offset + n.size
-		for i, b := range blocks {
-			bStart := blockUncompStart[i]
-			bEnd := bStart + int64(b.uncompressedSize)
-			if bEnd <= n.offset || bStart >= nEnd {
-				continue
+		bStart := blockUncompStart[i]
+		bEnd := bStart + int64(b.uncompressedSize)
+		for j, n := range wantNodes {
+			ovStart := max(n.offset, bStart)
+			ovEnd := min(n.offset+n.size, bEnd)
+			if ovStart < ovEnd {
+				copy(entries[j].Data[ovStart-n.offset:ovEnd-n.offset], out[ovStart-bStart:ovEnd-bStart])
 			}
-			ovStart := max64(n.offset, bStart)
-			ovEnd := min64(nEnd, bEnd)
-			copy(buf[ovStart-n.offset:ovEnd-n.offset], decompCache[i][ovStart-bStart:ovEnd-bStart])
 		}
-		entries = append(entries, UnityFSEntry{Path: n.path, Flags: n.flags, Data: buf})
 	}
 	arch.Entries = entries
 	return arch, nil
@@ -317,18 +323,4 @@ func isAlignedUnityVersion(ver string) bool {
 	return strings.HasPrefix(ver, "2019.4.") || strings.HasPrefix(ver, "2020.") ||
 		strings.HasPrefix(ver, "2021.") || strings.HasPrefix(ver, "2022.") ||
 		strings.HasPrefix(ver, "2023.") || strings.HasPrefix(ver, "6000.")
-}
-
-func max64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func min64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
 }

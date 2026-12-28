@@ -9,7 +9,7 @@ import (
 
 func TestDecompressBlockRefusesImpossibleSizes(t *testing.T) {
 	block := CompressBlock([]byte("a short block"))
-	for _, size := range []int{-1, maxRatio*len(block) + 1, math.MaxInt} {
+	for _, size := range []int{-1, MaxRatio*len(block) + 1, math.MaxInt} {
 		if _, err := DecompressBlock(block, size, true); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("tamanho %d: %v, esperava ErrCorrupt", size, err)
 		}

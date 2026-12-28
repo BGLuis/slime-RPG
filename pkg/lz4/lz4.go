@@ -10,9 +10,9 @@ import (
 // ErrCorrupt indica fluxo LZ4 inválido ou truncado.
 var ErrCorrupt = errors.New("lz4 data corrupt")
 
-// maxRatio é o quanto o formato LZ4 consegue comprimir: cada byte do bloco rende
+// MaxRatio é o quanto o formato LZ4 consegue comprimir: cada byte do bloco rende
 // no máximo 255 bytes.
-const maxRatio = 255
+const MaxRatio = 255
 
 // DecompressBlock descompacta um bloco LZ4 bruto com tamanho descomprimido esperado.
 // Quando strictOffset é true, offsets inválidos retornam ErrCorrupt; caso contrário, encerram o loop.
@@ -20,7 +20,7 @@ func DecompressBlock(src []byte, uncompressedSize int, strictOffset bool) ([]byt
 	srcLen := len(src)
 	// O tamanho vem do arquivo: um valor corrompido pediria gigabytes, e a falta
 	// de memória encerra o processo em vez de virar erro.
-	if uncompressedSize < 0 || uncompressedSize > maxRatio*srcLen {
+	if uncompressedSize < 0 || uncompressedSize > MaxRatio*srcLen {
 		return nil, ErrCorrupt
 	}
 	srcPos := 0
@@ -96,7 +96,8 @@ func CompressBlock(src []byte) []byte {
 		return nil
 	}
 
-	hashTable := make(map[uint32]int)
+	// Guarda a posição + 1: zero indica entrada vazia.
+	var hashTable [1 << 14]int
 	pos := 0
 	anchor := 0
 	var dst bytes.Buffer
@@ -108,10 +109,10 @@ func CompressBlock(src []byte) []byte {
 
 	for pos <= srcLen-12 {
 		h := hashFn(pos)
-		ref, found := hashTable[h]
-		hashTable[h] = pos
+		ref := hashTable[h] - 1
+		hashTable[h] = pos + 1
 
-		if found && (pos-ref) < 65536 && bytes.Equal(src[ref:ref+4], src[pos:pos+4]) {
+		if ref >= 0 && (pos-ref) < 65536 && bytes.Equal(src[ref:ref+4], src[pos:pos+4]) {
 			matchLen := 4
 			for pos+matchLen < srcLen-5 && src[ref+matchLen] == src[pos+matchLen] {
 				matchLen++

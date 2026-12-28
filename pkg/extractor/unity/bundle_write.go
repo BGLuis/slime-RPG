@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
 
 	"github.com/BGLuis/slime-rpg/pkg/lz4"
 )
@@ -29,52 +32,13 @@ func WriteUnityFS(arch *UnityFSArchive) ([]byte, error) {
 		verEngine = "2022.3.0f1"
 	}
 
-	var stream bytes.Buffer
 	nodes := make([]dirEntry, len(arch.Entries))
+	var total int64
 	for i, ent := range arch.Entries {
-		off := int64(stream.Len())
-		stream.Write(ent.Data)
-		nodes[i] = dirEntry{
-			offset: off,
-			size:   int64(len(ent.Data)),
-			flags:  ent.Flags,
-			path:   ent.Path,
-		}
+		nodes[i] = dirEntry{offset: total, size: int64(len(ent.Data)), flags: ent.Flags, path: ent.Path}
+		total += int64(len(ent.Data))
 	}
-	raw := stream.Bytes()
-
-	type encodedBlock struct {
-		info blockInfo
-		data []byte
-	}
-	var blocks []encodedBlock
-	for off := 0; off < len(raw); off += unityFSBlockSize {
-		end := off + unityFSBlockSize
-		if end > len(raw) {
-			end = len(raw)
-		}
-		chunk := raw[off:end]
-		comp := lz4.CompressBlock(chunk)
-		if len(comp) > 0 && len(comp) < len(chunk) {
-			blocks = append(blocks, encodedBlock{
-				info: blockInfo{
-					uncompressedSize: uint32(len(chunk)),
-					compressedSize:   uint32(len(comp)),
-					flags:            compLZ4,
-				},
-				data: comp,
-			})
-		} else {
-			blocks = append(blocks, encodedBlock{
-				info: blockInfo{
-					uncompressedSize: uint32(len(chunk)),
-					compressedSize:   uint32(len(chunk)),
-					flags:            compNone,
-				},
-				data: chunk,
-			})
-		}
-	}
+	blocks := encodeBlocks(arch.Entries, nodes, total)
 	if len(blocks) == 0 {
 		blocks = append(blocks, encodedBlock{
 			info: blockInfo{uncompressedSize: 0, compressedSize: 0, flags: compNone},
@@ -112,7 +76,12 @@ func WriteUnityFS(arch *UnityFSArchive) ([]byte, error) {
 		outFlags |= 0x200
 	}
 
+	size := len(blocksInfoComp) + 256
+	for _, b := range blocks {
+		size += len(b.data)
+	}
 	var out bytes.Buffer
+	out.Grow(size)
 	out.WriteString("UnityFS")
 	out.WriteByte(0)
 	_ = binary.Write(&out, binary.BigEndian, formatVer)
@@ -141,6 +110,62 @@ func WriteUnityFS(arch *UnityFSArchive) ([]byte, error) {
 	res := out.Bytes()
 	binary.BigEndian.PutUint64(res[bundleSizePos:bundleSizePos+8], uint64(len(res)))
 	return res, nil
+}
+
+type encodedBlock struct {
+	info blockInfo
+	data []byte
+}
+
+// encodeBlocks compacta, em paralelo, o conteúdo das entradas postas em sequência.
+func encodeBlocks(entries []UnityFSEntry, nodes []dirEntry, total int64) []encodedBlock {
+	blocks := make([]encodedBlock, (total+unityFSBlockSize-1)/unityFSBlockSize)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(blocks)) {
+		wg.Go(func() {
+			for {
+				i := next.Add(1) - 1
+				if i >= int64(len(blocks)) {
+					return
+				}
+				start := i * unityFSBlockSize
+				blocks[i] = encodeBlock(entriesRange(entries, nodes, start, min(start+unityFSBlockSize, total)))
+			}
+		})
+	}
+	wg.Wait()
+	return blocks
+}
+
+func encodeBlock(chunk []byte) encodedBlock {
+	data, flags := chunk, uint16(compNone)
+	if comp := lz4.CompressBlock(chunk); len(comp) > 0 && len(comp) < len(chunk) {
+		// Sem a cópia, a sobra de capacidade de cada bloco ficaria na memória até o fim.
+		data, flags = bytes.Clone(comp), compLZ4
+	}
+	return encodedBlock{
+		info: blockInfo{uncompressedSize: uint32(len(chunk)), compressedSize: uint32(len(data)), flags: flags},
+		data: data,
+	}
+}
+
+// entriesRange devolve os bytes [start, end) das entradas em sequência, sem copiar
+// quando estão todos na mesma.
+func entriesRange(entries []UnityFSEntry, nodes []dirEntry, start, end int64) []byte {
+	var out []byte
+	for i, n := range nodes {
+		ovStart, ovEnd := max(n.offset, start), min(n.offset+n.size, end)
+		if ovStart >= ovEnd {
+			continue
+		}
+		part := entries[i].Data[ovStart-n.offset : ovEnd-n.offset]
+		if ovEnd-ovStart == end-start {
+			return part
+		}
+		out = append(out, part...)
+	}
+	return out
 }
 
 func padTo(buf *bytes.Buffer, align int) {
