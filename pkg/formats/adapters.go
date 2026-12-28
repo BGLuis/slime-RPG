@@ -165,6 +165,21 @@ func (unityLocFormat) Masker() *masking.Masker {
 	return masking.NewMaskerWith(unity.LocalizationMaskMatchers()...)
 }
 
+type playMakerFormat struct{ x *unity.PlayMakerExtractor }
+
+func (playMakerFormat) Name() string              { return "playmaker" }
+func (playMakerFormat) Extensions() []string      { return []string{"unity3d"} }
+func (f playMakerFormat) Handles(rel string) bool { return f.x.CanHandle(rel) }
+func (f playMakerFormat) Extract(rel string, data []byte, src, _ string) ([]*model.Segment, error) {
+	return f.x.Extract(rel, data, src)
+}
+func (f playMakerFormat) Inject(rel string, data []byte, segs []*model.Segment, _, tgt string) ([]byte, error) {
+	return f.x.Inject(rel, data, segs, tgt)
+}
+func (playMakerFormat) Masker() *masking.Masker {
+	return masking.NewMaskerWith(unity.LocalizationMaskMatchers()...)
+}
+
 type godotFormat struct{ x *godot.Extractor }
 
 func (godotFormat) Name() string              { return "godot" }

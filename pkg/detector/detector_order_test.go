@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/unity/unitytest"
 )
 
 type engineFixture struct {
@@ -46,6 +47,11 @@ func engineFixtures(t *testing.T) []engineFixture {
 				FileCount: 1, Description: "Unity (Localization) · dados em MeuJogo_Data"},
 		},
 		{
+			files: playMakerFiles("The Holy King sealed him here.", "Start"),
+			want: DetectionResult{DataDir: "MeuJogo_Data", Engine: EngineUnityPlayMaker, ProbableLang: "en", LangDetectionConfidence: 95,
+				FileCount: 1, Description: "Unity (PlayMaker) · dados em MeuJogo_Data"},
+		},
+		{
 			files: map[string][]byte{"MeuJogo.pck": godottest.Pack(0,
 				godottest.File{Path: "data/story.json", Data: []byte(`{"text":"遠い昔、この地にひとりの魔王がいた。"}`)})},
 			want: DetectionResult{DataDir: ".", Engine: EngineGodot, ProbableLang: "ja", LangDetectionConfidence: 96,
@@ -60,6 +66,19 @@ func engineFixtures(t *testing.T) []engineFixture {
 			want:  DetectionResult{DataDir: ".", Engine: EngineJSON, ProbableLang: "en", FileCount: 1, Description: "Diretório de arquivos JSON"},
 		},
 	}
+}
+
+func playMakerFiles(values ...string) map[string][]byte {
+	return map[string][]byte{
+		"MeuJogo_Data/Managed/PlayMaker.dll": nil,
+		"MeuJogo_Data/data.unity3d":          unitytest.PlayMakerData(unitytest.PlayMakerFSM(1, unitytest.FsmArray("text", values...))),
+	}
+}
+
+// O PlayMaker é comum em jogos que guardam os textos em outro lugar: reconhecê-los
+// levaria a uma tradução sem nenhum texto.
+func TestDetect_PlayMakerWithoutTextIsUnknown(t *testing.T) {
+	checkDetect(t, writeGame(t, playMakerFiles("Magic_1", "Magic_2")), DetectionResult{DataDir: ".", Engine: EngineUnknown})
 }
 
 func writeGame(t *testing.T, fileSets ...map[string][]byte) string {
@@ -119,7 +138,7 @@ func TestDetect_MZByCoreScript(t *testing.T) {
 }
 
 func TestDetect_GodotWithoutTextSample(t *testing.T) {
-	godot := engineFixtures(t)[5]
+	godot := engineFixtures(t)[6]
 	godot.files = map[string][]byte{"MeuJogo.pck": godottest.Pack(0)}
 	godot.want.ProbableLang, godot.want.LangDetectionConfidence = "en", 50
 	checkDetect(t, writeGame(t, godot.files), godot.want)
