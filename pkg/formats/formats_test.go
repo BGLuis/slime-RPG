@@ -9,6 +9,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/detector"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot/godottest"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/unity/unitytest"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg/dxa"
 )
 
@@ -332,6 +333,37 @@ func TestUnityLocalizationPlanAndLocaleOption(t *testing.T) {
 	forced, err := ForceExtractor(&detector.DetectionResult{GamePath: root, DataDir: root, Engine: detector.EngineUnknown}, "unityloc")
 	if err != nil || forced.Engine != detector.EngineUnityLocalization {
 		t.Fatalf("ForceExtractor(unityloc) = %+v, %v", forced, err)
+	}
+}
+
+// O plano leva só o data.unity3d, e não os outros arquivos .unity3d da pasta.
+func TestUnityPlayMakerPlan(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Jogo")
+	dataDir := filepath.Join(root, "Jogo_Data")
+	touch(t, filepath.Join(dataDir, "Managed", "PlayMaker.dll"))
+	touch(t, filepath.Join(dataDir, "StreamingAssets", "extra.unity3d"))
+	data := unitytest.PlayMakerData(unitytest.PlayMakerFSM(1, unitytest.FsmArray("text", "Start", "Find Ella in the hive.")))
+	if err := os.WriteFile(filepath.Join(dataDir, "data.unity3d"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forced, err := ForceExtractor(&detector.DetectionResult{GamePath: root, DataDir: root, Engine: detector.EngineUnknown}, "playmaker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]*detector.DetectionResult{"detectado": det, "forçado": forced} {
+		plan, err := ForJob(d, nil, "en", "pt")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		defer plan.Close()
+		if len(plan.Files) != 1 || plan.Files[0].Rel != "Jogo_Data/data.unity3d" || plan.Format.Name() != "playmaker" {
+			t.Errorf("%s: plano %+v com o formato %q", name, plan.Files, plan.Format.Name())
+		}
 	}
 }
 

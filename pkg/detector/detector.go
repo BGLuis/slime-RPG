@@ -28,6 +28,7 @@ const (
 	EngineWolfRPG           GameEngine = "WOLF RPG"
 	EngineUnityANToolkit    GameEngine = "Unity (ANToolkit)"
 	EngineUnityLocalization GameEngine = "Unity (Localization)"
+	EngineUnityPlayMaker    GameEngine = "Unity (PlayMaker)"
 	EngineGodot             GameEngine = "Godot"
 	EngineCSV               GameEngine = "CSV"
 	EngineJSON              GameEngine = "JSON"

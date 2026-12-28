@@ -11,7 +11,7 @@ import (
 
 // engineDetectors é percorrida em ordem e a primeira que reconhece a pasta
 // vence. A ordem importa porque uma pasta pode servir a mais de uma engine:
-// WOLF RPG e RPG Maker VX Ace/XP usam a mesma pasta Data, os dois formatos da
+// WOLF RPG e RPG Maker VX Ace/XP usam a mesma pasta Data, os três formatos da
 // Unity usam a mesma pasta *_Data, e jogos de qualquer engine podem ter .csv ou
 // .json soltos na raiz. Por isso CSV e JSON, os sinais mais genéricos, ficam no
 // fim. Trocar a ordem muda a engine detectada nessas pastas.
@@ -24,6 +24,7 @@ var engineDetectors = []func(DetectionResult) *DetectionResult{
 	detectRPGMakerVXAceXP,
 	detectUnityANToolkit,
 	detectUnityLocalization,
+	detectUnityPlayMaker,
 	detectGodot,
 	detectCSV,
 	detectJSON,
@@ -179,6 +180,30 @@ func detectUnityLocalization(res DetectionResult) *DetectionResult {
 	res.ProbableLang = unity.ProbableLangForBundle(chosen)
 	res.LangDetectionConfidence = 95
 	res.Description = "Unity (Localization) · dados em " + filepath.Base(unityDataDir)
+	return &res
+}
+
+// detectUnityPlayMaker reconhece jogos com os textos em listas do PlayMaker. Muitos
+// jogos usam o PlayMaker sem guardar textos nele, e por isso o arquivo é lido.
+func detectUnityPlayMaker(res DetectionResult) *DetectionResult {
+	dataFile, ok := unity.IsPlayMakerGame(res.GamePath)
+	if !ok {
+		return nil
+	}
+	data, err := os.ReadFile(dataFile)
+	if err != nil {
+		return nil
+	}
+	lang, ok := unity.PlayMakerSourceLang(data)
+	if !ok {
+		return nil
+	}
+	res.DataDir = filepath.Dir(dataFile)
+	res.Engine = EngineUnityPlayMaker
+	res.FileCount = 1
+	res.ProbableLang = lang
+	res.LangDetectionConfidence = 95
+	res.Description = "Unity (PlayMaker) · dados em " + filepath.Base(res.DataDir)
 	return &res
 }
 

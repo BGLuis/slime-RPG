@@ -88,6 +88,8 @@ func EngineFor(name string, detected detector.GameEngine) (detector.GameEngine, 
 		return detector.EngineUnityANToolkit, true
 	case "unityloc":
 		return detector.EngineUnityLocalization, true
+	case "playmaker":
+		return detector.EngineUnityPlayMaker, true
 	case "godot":
 		return detector.EngineGodot, true
 	case "csv":
@@ -131,6 +133,8 @@ func ForEngine(engine detector.GameEngine, opts map[string]string) Format {
 		return antoolkitFormat{x: unity.NewExtractor()}
 	case detector.EngineUnityLocalization:
 		return unityLocFormat{x: unity.NewLocalizationExtractor()}
+	case detector.EngineUnityPlayMaker:
+		return playMakerFormat{x: unity.NewPlayMakerExtractor()}
 	case detector.EngineGodot:
 		return godotFormat{x: godot.NewExtractor(splitList(opts[OptJSONKeys]))}
 	case detector.EngineCSV:
@@ -162,6 +166,8 @@ func ExtensionsFor(name string) (string, []string) {
 		return "antoolkit", []string{"tjson"}
 	case "unityloc", "unitylocalization":
 		return "unityloc", []string{"bundle"}
+	case "playmaker", "unityplaymaker":
+		return "playmaker", []string{"unity3d"}
 	case "godot":
 		return "godot", []string{"json"}
 	case "csv":

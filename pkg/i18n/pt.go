@@ -20,7 +20,7 @@ COMANDOS:
 OPÇÕES DE TRADUÇÃO:
   -i, --input        Pasta raiz do jogo ou arquivo (padrão: pasta atual)
   -o, --output       Pasta de destino (padrão: a própria entrada)
-  -e, --extractor    Força o extrator: rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv, json (padrão: detecção automática)
+  -e, --extractor    Força o extrator: rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, godot, csv, json (padrão: detecção automática)
   --opt chave=valor  Opção do extrator; repita para várias (ver OPÇÕES DOS EXTRATORES)
   -t, --translator   Provedor: google, deepl, ollama (padrão: google)
   -s, --source       Idioma de origem (padrão: ja)
@@ -105,7 +105,7 @@ EXEMPLOS:
 	"err_not_a_dir":          "o caminho não é uma pasta",
 	"err_workspace":          "não foi possível criar a pasta temporária: %v",
 	"err_unsupported":        "nenhum formato de jogo compatível foi encontrado",
-	"err_unknown_extractor":  "extrator desconhecido %q (use rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv ou json)",
+	"err_unknown_extractor":  "extrator desconhecido %q (use rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, godot, csv ou json)",
 	"err_no_antoolkit":       "%v: não há Assembly-CSharp.dll com ANToolkit.Localization",
 	"err_no_unityloc":        "%v: não há bundles StringTable do Unity.Localization",
 	"err_hendrix_no_source":  "game_messages.csv não tem texto em %q fora da coluna de destino; escolha outro idioma de origem (colunas com texto: %s)",
@@ -184,11 +184,11 @@ EXEMPLOS:
 	"verify_no_meta": "Sem metadado em %s. Use 'slime adopt' para registrar o jogo.\n",
 	"verify_summary": "Resumo: %s\n",
 
-	"adopt_usage":    "adopt exige a pasta traduzida, --original e -e/--extractor (rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv, json).",
+	"adopt_usage":    "adopt exige a pasta traduzida, --original e -e/--extractor (rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, godot, csv, json).",
 	"adopt_no_dir":   "Pasta não existe: %s\n",
 	"adopt_saved":    "Metadado gravado em %s\n  %d arquivo(s) registrados: %s\n",
 	"flag_original":  "Pasta com os arquivos originais",
-	"flag_extractor": "Extrator: rpgmaker, wolfrpg, antoolkit, unityloc, godot, csv, json",
+	"flag_extractor": "Extrator: rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, godot, csv, json",
 	"flag_source":    "Idioma de origem",
 	"flag_target":    "Idioma de destino",
 
@@ -232,6 +232,7 @@ EXEMPLOS:
 	"extractor_wolfrpg":   "wolfrpg (Wolf RPG)",
 	"extractor_antoolkit": "antoolkit (Unity ANToolkit .tjson)",
 	"extractor_unityloc":  "unityloc (Unity Localization .bundle)",
+	"extractor_playmaker": "playmaker (Unity PlayMaker data.unity3d)",
 	"extractor_godot":     "godot (Godot 4 .pck)",
 	"extractor_csv":       "csv (CSV)",
 	"extractor_json":      "json (Json)",
