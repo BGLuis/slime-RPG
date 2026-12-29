@@ -34,6 +34,7 @@ Principais recursos:
   - **WOLF RPG Editor** (`Data/BasicData`, mapas `.mps` e arquivos `.wolf`)
   - **Godot 4** (dados JSON dentro do `.pck` ao lado do executável; o pacote é regravado com a tradução)
   - **Unity (PlayMaker)** (tabelas de texto dentro do `data.unity3d`; a tradução ocupa o lugar do idioma de origem, escolhido nas opções do jogo)
+  - **Unity (genérico)** (textos nos campos das classes do próprio jogo, tabelas do I2 Localization, planilhas de roteiro do Utage e TextAssets: CSV, `chave=valor`, `.strings`, XML e texto corrido; jogos Mono, e jogos IL2CPP com metadados v29/v31 e `GameAssembly.dll` de 64 bits)
   - **Planilhas CSV** (detecção de delimitador, BOM e preservação de CRLF) e **JSON genérico** (ponteiros RFC 6901)
 - **Provedores de tradução**: **Google Translate** (com rotação automática de proxies), **DeepL API** (detecção automática Free e Pro) e **Ollama** (LLMs locais offline com suporte a sinopse do jogo).
 - **Memória de Tradução SQLite**: persistência local em Go puro (`modernc.org/sqlite` com WAL mode e FTS5), importação/exportação TMX, glossário de termos travados e precedência de status (`locked` > `reviewed` > `machine`).

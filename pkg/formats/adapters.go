@@ -165,6 +165,27 @@ func (unityLocFormat) Masker() *masking.Masker {
 	return masking.NewMaskerWith(unity.LocalizationMaskMatchers()...)
 }
 
+// unityAssetsFormat lê os textos de um jogo Unity já varrido. Quem abre o jogo é o
+// plano, que conhece a pasta: antes disso o formato não reconhece arquivo nenhum.
+type unityAssetsFormat struct {
+	opts  unity.GameOptions
+	game  *unity.Game
+	files map[string]bool
+}
+
+func (*unityAssetsFormat) Name() string              { return "unityassets" }
+func (*unityAssetsFormat) Extensions() []string      { return []string{"assets", "unity3d", "bundle"} }
+func (f *unityAssetsFormat) Handles(rel string) bool { return f.files[rel] }
+func (f *unityAssetsFormat) Extract(rel string, data []byte, _, _ string) ([]*model.Segment, error) {
+	return f.game.Extract(rel, data)
+}
+func (f *unityAssetsFormat) Inject(rel string, data []byte, segs []*model.Segment, _, _ string) ([]byte, error) {
+	return f.game.Inject(rel, data, segs)
+}
+func (*unityAssetsFormat) Masker() *masking.Masker {
+	return masking.NewMaskerWith(unity.LocalizationMaskMatchers()...)
+}
+
 type playMakerFormat struct{ x *unity.PlayMakerExtractor }
 
 func (playMakerFormat) Name() string              { return "playmaker" }

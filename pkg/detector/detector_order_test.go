@@ -245,3 +245,26 @@ func TestDetect_DirectFile(t *testing.T) {
 		})
 	}
 }
+
+func textGameFiles(rows ...unitytest.TalkRow) map[string][]byte {
+	files := make(map[string][]byte)
+	for rel, f := range unitytest.TextGame([]unitytest.AssetObject{unitytest.TalkData(10, rows...)}, nil) {
+		files[rel] = f.Data
+	}
+	return files
+}
+
+// Um jogo Unity sem formato de localização próprio é reconhecido pelos textos que
+// guarda nos campos das classes dele.
+func TestDetect_UnityGameWithTextsInFields(t *testing.T) {
+	files := textGameFiles(unitytest.TalkRow{ID: "talk_001", Speaker: "リッター", Text: "聖王が彼をここに封印した。"})
+	checkDetect(t, writeGame(t, files), DetectionResult{DataDir: "Game_Data", Engine: EngineUnityAssets, ProbableLang: "ja",
+		LangDetectionConfidence: 80, FileCount: 1, Description: "Unity · dados em Game_Data"})
+}
+
+// Todo jogo Unity tem nomes internos nos assets: sem texto, reconhecê-lo levaria a uma
+// tradução vazia.
+func TestDetect_UnityGameWithoutTextIsUnknown(t *testing.T) {
+	files := textGameFiles(unitytest.TalkRow{ID: "talk_001", Face: "face_笑顔"})
+	checkDetect(t, writeGame(t, files), DetectionResult{DataDir: ".", Engine: EngineUnknown})
+}

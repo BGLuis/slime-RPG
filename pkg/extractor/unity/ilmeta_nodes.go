@@ -3,13 +3,20 @@ package unity
 import "strings"
 
 func (p *MetadataPool) serializedFieldsOf(td *typeDefInfo, genArgs []*TypeNode, depth map[string]int) []*TypeNode {
+	// A Unity grava as structs dela (LayerMask, Rect, Bounds, Vector2Int) pelo código
+	// nativo, que leva também os campos privados.
+	native := td.isValueType && strings.HasPrefix(td.fullName, "UnityEngine.")
 	var out []*TypeNode
 	for fIdx := td.fieldStart; fIdx < td.fieldEnd; fIdx++ {
 		if int(fIdx)-1 < 0 || int(fIdx)-1 >= len(td.asm.fields) {
 			continue
 		}
 		f := td.asm.fields[fIdx-1]
-		if !isUnitySerializedField(f) {
+		if native {
+			if (f.flags & (fieldAttrStatic | fieldAttrLiteral)) != 0 {
+				continue
+			}
+		} else if !isUnitySerializedField(f) {
 			continue
 		}
 		node := p.buildFieldNode(td.asm, f.name, f.sigOffset, genArgs, depth)
@@ -70,15 +77,15 @@ func (p *MetadataPool) nodeFromTypeSig(am *assemblyMeta, name string, r *sigRead
 	case elemBoolean:
 		return &TypeNode{Type: "UInt8", Name: name, MetaFlag: kAlignBytes}
 	case elemChar:
-		return &TypeNode{Type: "UInt16", Name: name}
+		return &TypeNode{Type: "UInt16", Name: name, MetaFlag: kAlignBytes}
 	case elemI1:
 		return &TypeNode{Type: "SInt8", Name: name, MetaFlag: kAlignBytes}
 	case elemU1:
 		return &TypeNode{Type: "UInt8", Name: name, MetaFlag: kAlignBytes}
 	case elemI2:
-		return &TypeNode{Type: "SInt16", Name: name}
+		return &TypeNode{Type: "SInt16", Name: name, MetaFlag: kAlignBytes}
 	case elemU2:
-		return &TypeNode{Type: "UInt16", Name: name}
+		return &TypeNode{Type: "UInt16", Name: name, MetaFlag: kAlignBytes}
 	case elemI4:
 		return &TypeNode{Type: "int", Name: name}
 	case elemU4:
@@ -106,7 +113,7 @@ func (p *MetadataPool) nodeFromTypeSig(am *assemblyMeta, name string, r *sigRead
 		if elemNode == nil {
 			return nil
 		}
-		return vectorNode(elemNode.Type, name, elemNode)
+		return vectorNode(elemNode.Type, name, arrayElement(elemNode))
 	case elemGenericInst:
 		isValueType, _ := r.readByte() // ELEMENT_TYPE_CLASS or ELEMENT_TYPE_VALUETYPE
 		_ = isValueType
@@ -121,7 +128,7 @@ func (p *MetadataPool) nodeFromTypeSig(am *assemblyMeta, name string, r *sigRead
 			if elemNode == nil {
 				return nil
 			}
-			return vectorNode(elemNode.Type, name, elemNode)
+			return vectorNode(elemNode.Type, name, arrayElement(elemNode))
 		}
 		subArgs := make([]*TypeNode, argCount)
 		for i := uint32(0); i < argCount; i++ {
@@ -193,6 +200,13 @@ func (p *MetadataPool) nodeForTypeDef(td *typeDefInfo, name string, depth map[st
 		return colorNode(name)
 	case "UnityEngine.Color32":
 		return &TypeNode{Type: "Color32", Name: name, Children: []*TypeNode{{Type: "unsigned int", Name: "rgba"}}}
+	case "UnityEngine.AnimationCurve":
+		return animationCurveNode(name)
+	case "UnityEngine.RectOffset":
+		return &TypeNode{Type: "RectOffset", Name: name, Children: []*TypeNode{
+			{Type: "int", Name: "m_Left"}, {Type: "int", Name: "m_Right"},
+			{Type: "int", Name: "m_Top"}, {Type: "int", Name: "m_Bottom"},
+		}}
 	}
 	if (td.flags&typeAttrInterface) != 0 || td.fullName == "System.Object" {
 		return nil
@@ -306,6 +320,33 @@ func vectorNode(elemType, name string, elem *TypeNode) *TypeNode {
 			},
 		},
 	}
+}
+
+// arrayElement tira o alinhamento do elemento: num array de bytes ou de bools só o
+// array inteiro é alinhado.
+func arrayElement(elem *TypeNode) *TypeNode {
+	if len(elem.Children) > 0 || elem.MetaFlag&kAlignBytes == 0 {
+		return elem
+	}
+	plain := *elem
+	plain.MetaFlag &^= kAlignBytes
+	return &plain
+}
+
+// animationCurveNode é o formato da Unity 2018.1 em diante, com os pesos das tangentes.
+func animationCurveNode(name string) *TypeNode {
+	key := &TypeNode{Type: "Keyframe", Name: "data", Children: []*TypeNode{
+		{Type: "float", Name: "time"}, {Type: "float", Name: "value"},
+		{Type: "float", Name: "inSlope"}, {Type: "float", Name: "outSlope"},
+		{Type: "int", Name: "weightedMode"},
+		{Type: "float", Name: "inWeight"}, {Type: "float", Name: "outWeight"},
+	}}
+	return &TypeNode{Type: "AnimationCurve", Name: name, Children: []*TypeNode{
+		vectorNode("Keyframe", "m_Curve", key),
+		{Type: "int", Name: "m_PreInfinity"},
+		{Type: "int", Name: "m_PostInfinity"},
+		{Type: "int", Name: "m_RotationOrder"},
+	}}
 }
 
 func vector2Node(name string) *TypeNode {

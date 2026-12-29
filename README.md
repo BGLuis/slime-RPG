@@ -34,6 +34,7 @@ Key capabilities:
   - **WOLF RPG Editor** (`Data/BasicData`, `.mps` maps, and `.wolf` archives)
   - **Godot 4** (JSON data inside the `.pck` next to the executable; the pack is rewritten with the translation)
   - **Unity (PlayMaker)** (text tables inside `data.unity3d`; the translation replaces the source language, chosen in the game options)
+  - **Unity (generic)** (texts in the fields of the game's own classes, I2 Localization tables, Utage scenario sheets, and TextAssets: CSV, `key=value`, `.strings`, XML and running text; Mono games, and IL2CPP games with metadata v29/v31 and a 64-bit `GameAssembly.dll`)
   - **CSV spreadsheets** (delimiter sniffing, BOM, and CRLF preservation) and **generic JSON** (RFC 6901 JSON Pointers)
 - **Translation providers**: **Google Translate** (with automatic proxy rotation), **DeepL API** (Free & Pro auto-detection), and **Ollama** (offline local LLMs with game synopsis context).
 - **SQLite Translation Memory**: local pure-Go persistence (`modernc.org/sqlite` with WAL mode and FTS5), TMX import/export, glossary term locking, and status precedence (`locked` > `reviewed` > `machine`).

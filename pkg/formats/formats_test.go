@@ -1,6 +1,8 @@
 package formats
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -364,6 +366,70 @@ func TestUnityPlayMakerPlan(t *testing.T) {
 		if len(plan.Files) != 1 || plan.Files[0].Rel != "Jogo_Data/data.unity3d" || plan.Format.Name() != "playmaker" {
 			t.Errorf("%s: plano %+v com o formato %q", name, plan.Files, plan.Format.Name())
 		}
+	}
+}
+
+// O plano leva só os arquivos em que o jogo guarda textos, e as opções escolhem os campos.
+func TestUnityAssetsPlan(t *testing.T) {
+	game := func(rows ...unitytest.TalkRow) string {
+		root := filepath.Join(t.TempDir(), "Jogo")
+		objects := []unitytest.AssetObject{unitytest.TalkData(10, rows...)}
+		if err := os.CopyFS(root, unitytest.TextGame(objects, nil)); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	root := game(unitytest.TalkRow{ID: "talk_001", Speaker: "リッター", Text: "聖王が彼をここに封印した。"})
+	const rel = "Game_Data/resources.assets"
+
+	det, err := detector.Detect(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forced, err := ForceExtractor(&detector.DetectionResult{GamePath: root, DataDir: root, Engine: detector.EngineUnknown}, "unityassets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]*detector.DetectionResult{"detectado": det, "forçado": forced} {
+		for exclude, want := range map[string][]string{"": {"リッター", "聖王が彼をここに封印した。"}, "speaker": {"聖王が彼をここに封印した。"}} {
+			plan, err := ForJob(d, map[string]string{OptUnityExclude: exclude}, "ja", "pt")
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			defer plan.Close()
+			if len(plan.Files) != 1 || plan.Files[0].Rel != rel || plan.Format.Name() != "unityassets" || !plan.Format.Handles(rel) {
+				t.Fatalf("%s: plano %+v com o formato %q", name, plan.Files, plan.Format.Name())
+			}
+			segs, err := plan.Format.Extract(rel, data, "ja", "pt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for i, s := range segs {
+				got = append(got, s.Source())
+				segs[i] = s.WithTarget("O Rei Santo o selou aqui.")
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, unity.exclude=%q: textos %q, quero %q", name, exclude, got, want)
+			}
+			out, err := plan.Format.Inject(rel, data, segs, "ja", "pt")
+			if err != nil || !bytes.Contains(out, []byte("O Rei Santo o selou aqui.")) || bytes.Contains(out, []byte("聖王が彼をここに封印した。")) {
+				t.Errorf("%s: a tradução não entrou no arquivo (%v)", name, err)
+			}
+		}
+	}
+
+	empty := game(unitytest.TalkRow{ID: "talk_001", Face: "face_笑顔"})
+	forced, err = ForceExtractor(&detector.DetectionResult{GamePath: empty, DataDir: empty, Engine: detector.EngineUnknown}, "unityassets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ForJob(forced, nil, "ja", "pt"); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("jogo sem textos: %v, quero ErrUnsupported", err)
 	}
 }
 
