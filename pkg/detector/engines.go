@@ -7,6 +7,7 @@ import (
 
 	"github.com/BGLuis/slime-rpg/pkg/extractor/godot"
 	"github.com/BGLuis/slime-rpg/pkg/extractor/unity"
+	"github.com/BGLuis/slime-rpg/pkg/extractor/wolfrpg"
 )
 
 // engineDetectors é percorrida em ordem e a primeira que reconhece a pasta
@@ -43,19 +44,20 @@ func detectDirectFile(path, gameName string) *DetectionResult {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".csv":
 		res.Engine = EngineCSV
-		res.ProbableLang = "en"
+		res.ProbableLang, res.LangDetectionConfidence = sampleCSVLanguage([]textFile{looseFile(res.DataDir, filepath.Base(path))})
 		res.Description = "Planilha de localização CSV"
 	case ".json":
 		res.Engine = EngineJSON
-		res.ProbableLang = "en"
+		res.ProbableLang, res.LangDetectionConfidence = sampleJSONLanguage([]textFile{looseFile(res.DataDir, filepath.Base(path))})
 		res.Description = "Arquivo de textos JSON"
 	case ".mps":
 		res.Engine = EngineWolfRPG
-		res.ProbableLang = "ja"
+		res.ProbableLang, res.LangDetectionConfidence = sampleLanguage(
+			[]textFile{looseFile(res.DataDir, filepath.Base(path))}, wolfTexts(wolfrpg.NewExtractor()), "ja")
 		res.Description = "Mapa binário do WOLF RPG"
 	case ".rvdata2":
 		res.Engine = EngineRPGMakerVXAce
-		res.ProbableLang = "ja"
+		res.ProbableLang, res.LangDetectionConfidence = sampleRVDataLanguage([]textFile{looseFile(res.DataDir, filepath.Base(path))})
 		res.Description = "Arquivo binário RPG Maker VX Ace"
 	case ".tjson":
 		res.Engine = EngineUnityANToolkit
@@ -111,8 +113,7 @@ func detectWolfRPG(res DetectionResult) *DetectionResult {
 			res.DataDir = dir
 			res.Engine = EngineWolfRPG
 			res.FileCount = countFiles(dir, ".mps") + countFiles(dir, ".dat") + countFiles(dir, ".wolf")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
+			res.ProbableLang, res.LangDetectionConfidence = sampleWolfLanguage(res.GamePath, dir)
 			res.Description = "WOLF RPG · dados em " + filepath.Base(dir)
 			return &res
 		}
@@ -132,8 +133,7 @@ func detectRPGMakerVXAceXP(res DetectionResult) *DetectionResult {
 			res.DataDir = dir
 			res.Engine = EngineRPGMakerVXAce
 			res.FileCount = countFiles(dir, ".rvdata2")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
+			res.ProbableLang, res.LangDetectionConfidence = sampleRVDataLanguage(looseFiles(dir, ".rvdata2"))
 			res.Description = "RPG Maker VX Ace · dados em " + filepath.Base(dir)
 			return &res
 		}
@@ -141,8 +141,7 @@ func detectRPGMakerVXAceXP(res DetectionResult) *DetectionResult {
 			res.DataDir = dir
 			res.Engine = EngineRPGMakerXP
 			res.FileCount = countFiles(dir, ".rxdata")
-			res.ProbableLang = "ja"
-			res.LangDetectionConfidence = 95
+			res.ProbableLang, res.LangDetectionConfidence = sampleRVDataLanguage(looseFiles(dir, ".rxdata"))
 			res.Description = "RPG Maker XP · dados em " + filepath.Base(dir)
 			return &res
 		}
@@ -252,7 +251,7 @@ func detectCSV(res DetectionResult) *DetectionResult {
 	}
 	res.Engine = EngineCSV
 	res.FileCount = csvCount
-	res.ProbableLang = "en"
+	res.ProbableLang, res.LangDetectionConfidence = sampleCSVLanguage(looseFiles(res.GamePath, ".csv"))
 	res.Description = "Diretório de planilhas CSV"
 	return &res
 }
@@ -264,7 +263,7 @@ func detectJSON(res DetectionResult) *DetectionResult {
 	}
 	res.Engine = EngineJSON
 	res.FileCount = jsonCount
-	res.ProbableLang = "en"
+	res.ProbableLang, res.LangDetectionConfidence = sampleJSONLanguage(looseFiles(res.GamePath, ".json"))
 	res.Description = "Diretório de arquivos JSON"
 	return &res
 }

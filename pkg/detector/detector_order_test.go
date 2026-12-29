@@ -28,12 +28,12 @@ func engineFixtures(t *testing.T) []engineFixture {
 		},
 		{
 			files: map[string][]byte{"Data/CommonEvent.dat": nil},
-			want: DetectionResult{DataDir: "Data", Engine: EngineWolfRPG, ProbableLang: "ja", LangDetectionConfidence: 95,
+			want: DetectionResult{DataDir: "Data", Engine: EngineWolfRPG, ProbableLang: "ja", LangDetectionConfidence: 50,
 				FileCount: 1, Description: "WOLF RPG · dados em Data"},
 		},
 		{
 			files: map[string][]byte{"Data/Map001.rvdata2": nil},
-			want: DetectionResult{DataDir: "Data", Engine: EngineRPGMakerVXAce, ProbableLang: "ja", LangDetectionConfidence: 95,
+			want: DetectionResult{DataDir: "Data", Engine: EngineRPGMakerVXAce, ProbableLang: "ja", LangDetectionConfidence: 50,
 				FileCount: 1, Description: "RPG Maker VX Ace · dados em Data"},
 		},
 		{
@@ -59,11 +59,11 @@ func engineFixtures(t *testing.T) []engineFixture {
 		},
 		{
 			files: map[string][]byte{"textos.csv": nil},
-			want:  DetectionResult{DataDir: ".", Engine: EngineCSV, ProbableLang: "en", FileCount: 1, Description: "Diretório de planilhas CSV"},
+			want:  DetectionResult{DataDir: ".", Engine: EngineCSV, ProbableLang: "en", LangDetectionConfidence: 50, FileCount: 1, Description: "Diretório de planilhas CSV"},
 		},
 		{
 			files: map[string][]byte{"textos.json": nil},
-			want:  DetectionResult{DataDir: ".", Engine: EngineJSON, ProbableLang: "en", FileCount: 1, Description: "Diretório de arquivos JSON"},
+			want:  DetectionResult{DataDir: ".", Engine: EngineJSON, ProbableLang: "en", LangDetectionConfidence: 50, FileCount: 1, Description: "Diretório de arquivos JSON"},
 		},
 	}
 }
@@ -147,9 +147,9 @@ func TestDetect_GodotWithoutTextSample(t *testing.T) {
 // VX Ace e XP são verificados juntos em cada pasta: a pasta Data decide antes da
 // raiz, seja qual for a engine; na mesma pasta, o VX Ace vence.
 func TestDetect_VXAceAndXPShareFolderOrder(t *testing.T) {
-	ace := DetectionResult{DataDir: "Data", Engine: EngineRPGMakerVXAce, ProbableLang: "ja", LangDetectionConfidence: 95,
+	ace := DetectionResult{DataDir: "Data", Engine: EngineRPGMakerVXAce, ProbableLang: "ja", LangDetectionConfidence: 50,
 		FileCount: 1, Description: "RPG Maker VX Ace · dados em Data"}
-	xp := DetectionResult{DataDir: "Data", Engine: EngineRPGMakerXP, ProbableLang: "ja", LangDetectionConfidence: 95,
+	xp := DetectionResult{DataDir: "Data", Engine: EngineRPGMakerXP, ProbableLang: "ja", LangDetectionConfidence: 50,
 		FileCount: 1, Description: "RPG Maker XP · dados em Data"}
 	aceInRoot := ace
 	aceInRoot.DataDir, aceInRoot.Description = ".", "RPG Maker VX Ace · dados em MeuJogo"
@@ -179,7 +179,7 @@ func TestDetect_PreviousTranslationInEveryResult(t *testing.T) {
 		engineFixture{want: DetectionResult{DataDir: ".", Engine: EngineUnknown}},
 		engineFixture{
 			files: map[string][]byte{"Data/Map001.rxdata": nil},
-			want: DetectionResult{DataDir: "Data", Engine: EngineRPGMakerXP, ProbableLang: "ja", LangDetectionConfidence: 95,
+			want: DetectionResult{DataDir: "Data", Engine: EngineRPGMakerXP, ProbableLang: "ja", LangDetectionConfidence: 50,
 				FileCount: 1, Description: "RPG Maker XP · dados em Data"},
 		})
 	for _, fx := range fixtures {
@@ -188,12 +188,12 @@ func TestDetect_PreviousTranslationInEveryResult(t *testing.T) {
 			named.HasPreviousTranslation = true
 			named.GameName = "Nome Salvo"
 			named.PreviousMeta = &MetaRecord{GameName: "Nome Salvo", TargetLang: "pt"}
-			checkDetect(t, writeGame(t, fx.files, metaFile(`{"game_name":"Nome Salvo","target_lang":"pt"}`)), named)
+			checkDetect(t, writeGame(t, fx.files, metaFile(`{"game_name":"Nome Salvo","lang_target":"pt"}`)), named)
 
 			unnamed := fx.want
 			unnamed.HasPreviousTranslation = true
 			unnamed.PreviousMeta = &MetaRecord{TargetLang: "pt"}
-			checkDetect(t, writeGame(t, fx.files, metaFile(`{"target_lang":"pt"}`)), unnamed)
+			checkDetect(t, writeGame(t, fx.files, metaFile(`{"lang_target":"pt"}`)), unnamed)
 
 			checkDetect(t, writeGame(t, fx.files, metaFile(`{`)), fx.want)
 		})
@@ -221,10 +221,10 @@ func TestDetect_DirectFile(t *testing.T) {
 	root := writeGame(t, files, metaFile(`{"game_name":"Nome Salvo"}`))
 
 	recognized := map[string]DetectionResult{
-		"TEXTOS.CSV":     {Engine: EngineCSV, ProbableLang: "en", Description: "Planilha de localização CSV"},
-		"textos.json":    {Engine: EngineJSON, ProbableLang: "en", Description: "Arquivo de textos JSON"},
-		"Map001.mps":     {Engine: EngineWolfRPG, ProbableLang: "ja", Description: "Mapa binário do WOLF RPG"},
-		"Map001.rvdata2": {Engine: EngineRPGMakerVXAce, ProbableLang: "ja", Description: "Arquivo binário RPG Maker VX Ace"},
+		"TEXTOS.CSV":     {Engine: EngineCSV, ProbableLang: "en", LangDetectionConfidence: 50, Description: "Planilha de localização CSV"},
+		"textos.json":    {Engine: EngineJSON, ProbableLang: "en", LangDetectionConfidence: 50, Description: "Arquivo de textos JSON"},
+		"Map001.mps":     {Engine: EngineWolfRPG, ProbableLang: "ja", LangDetectionConfidence: 50, Description: "Mapa binário do WOLF RPG"},
+		"Map001.rvdata2": {Engine: EngineRPGMakerVXAce, ProbableLang: "ja", LangDetectionConfidence: 50, Description: "Arquivo binário RPG Maker VX Ace"},
 		"es.tjson":       {Engine: EngineUnityANToolkit, ProbableLang: "en", Description: "Arquivo de localização Unity (ANToolkit)"},
 		locBundle: {Engine: EngineUnityLocalization, ProbableLang: "ja", LangDetectionConfidence: 95,
 			Description: "Bundle de localização Unity (StringTable)"},
