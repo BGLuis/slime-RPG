@@ -52,7 +52,7 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	}
 	str(&o.input, ".", "Pasta do jogo ou arquivo", "i", "input")
 	str(&o.output, "", "Pasta de destino", "o", "output")
-	str(&o.extractor, "", "Força o extrator: rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, godot, csv, json", "e", "extractor")
+	str(&o.extractor, "", "Força o extrator: rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, unityassets, godot, csv, json", "e", "extractor")
 	fs.Var(&o.extOpts, "opt", "Opção do extrator chave=valor (repetível)")
 	str(&o.translator, "google", "Provedor de tradução", "t", "translator", "service")
 	str(&o.source, "ja", "Idioma de origem", "s", "source", "from")

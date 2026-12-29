@@ -19,13 +19,15 @@ const (
 	OptWolfRepackMode  = "wolf.repack_mode"    // booleano; true gera Data/Data.wolf
 	OptUnitySlot       = "unity.slot"          // slot .tjson: es, ru, ja, zh-CN (padrão es)
 	OptUnityLocale     = "unity.locale"        // locale do bundle Unity.Localization (padrão: auto/english)
+	OptUnityInclude    = "unity.include"       // classes ou campos a traduzir além dos reconhecidos
+	OptUnityExclude    = "unity.exclude"       // classes ou campos a deixar de fora
 )
 
 // KnownOptions lista as chaves aceitas em ExtractorOptions.
 var KnownOptions = []string{
 	OptCSVColumns, OptCSVDelimiter, OptJSONKeys,
 	OptWolfPreserveTit, OptWolfTargetFont, OptWolfRepackMode,
-	OptUnitySlot, OptUnityLocale,
+	OptUnitySlot, OptUnityLocale, OptUnityInclude, OptUnityExclude,
 }
 
 // ValidateOptions rejeita chaves desconhecidas e valores inválidos.

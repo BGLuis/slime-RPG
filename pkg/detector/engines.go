@@ -25,6 +25,7 @@ var engineDetectors = []func(DetectionResult) *DetectionResult{
 	detectUnityANToolkit,
 	detectUnityLocalization,
 	detectUnityPlayMaker,
+	detectUnityAssets,
 	detectGodot,
 	detectCSV,
 	detectJSON,
@@ -204,6 +205,27 @@ func detectUnityPlayMaker(res DetectionResult) *DetectionResult {
 	res.ProbableLang = lang
 	res.LangDetectionConfidence = 95
 	res.Description = "Unity (PlayMaker) · dados em " + filepath.Base(res.DataDir)
+	return &res
+}
+
+// detectUnityAssets reconhece os demais jogos Unity com textos legíveis: em campos de
+// componentes, em tabelas do I2 Localization ou em TextAssets. Só o conteúdo diz se há
+// o que traduzir, e por isso o jogo é varrido.
+func detectUnityAssets(res DetectionResult) *DetectionResult {
+	dataDir, ok := unity.FindGameData(res.GamePath)
+	if !ok {
+		return nil
+	}
+	g, err := unity.OpenGame(dataDir, unity.GameOptions{})
+	if err != nil || len(g.Files()) == 0 {
+		return nil
+	}
+	res.DataDir = dataDir
+	res.Engine = EngineUnityAssets
+	res.FileCount = len(g.Files())
+	res.ProbableLang = g.Lang()
+	res.LangDetectionConfidence = 80
+	res.Description = "Unity · dados em " + filepath.Base(dataDir)
 	return &res
 }
 

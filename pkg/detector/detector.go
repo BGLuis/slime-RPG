@@ -29,6 +29,7 @@ const (
 	EngineUnityANToolkit    GameEngine = "Unity (ANToolkit)"
 	EngineUnityLocalization GameEngine = "Unity (Localization)"
 	EngineUnityPlayMaker    GameEngine = "Unity (PlayMaker)"
+	EngineUnityAssets       GameEngine = "Unity (assets)"
 	EngineGodot             GameEngine = "Godot"
 	EngineCSV               GameEngine = "CSV"
 	EngineJSON              GameEngine = "JSON"

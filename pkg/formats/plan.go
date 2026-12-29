@@ -174,6 +174,12 @@ func ForJob(det *detector.DetectionResult, opts map[string]string, srcLang, tgtL
 		}
 		return plan, nil
 	}
+	if u, ok := format.(*unityAssetsFormat); ok {
+		if err := plan.addUnityAssets(det, u, srcLang); err != nil {
+			return nil, err
+		}
+		return plan, nil
+	}
 	if g, ok := format.(godotFormat); ok {
 		if err := plan.addGodot(g); err != nil {
 			return nil, err
@@ -285,6 +291,36 @@ func (p *Plan) addUnityLocalization(det *detector.DetectionResult, format Format
 		Rel:    filepath.ToSlash(rel),
 		Format: format,
 	})
+	return nil
+}
+
+// addUnityAssets varre o jogo Unity e inclui no plano os arquivos em que achou textos.
+func (p *Plan) addUnityAssets(det *detector.DetectionResult, format *unityAssetsFormat, srcLang string) error {
+	dataDir, ok := unity.FindGameData(det.DataDir)
+	if !ok {
+		if dataDir, ok = unity.FindGameData(p.Root); !ok {
+			return i18n.NewError("err_no_unity_texts", ErrUnsupported)
+		}
+	}
+	opts := format.opts
+	opts.SourceLang = srcLang
+	g, err := unity.OpenGame(dataDir, opts)
+	if err != nil {
+		return err
+	}
+	format.game, format.files = g, make(map[string]bool)
+	for _, path := range g.Files() {
+		rel, err := filepath.Rel(p.Root, path)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		format.files[rel] = true
+		p.Files = append(p.Files, File{Rel: rel, Format: format})
+	}
+	if len(p.Files) == 0 {
+		return i18n.NewError("err_no_unity_texts", ErrUnsupported)
+	}
 	return nil
 }
 

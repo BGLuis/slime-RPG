@@ -50,6 +50,13 @@ func ExtractorSchema(name string) ConfigSchema {
 			{Key: formats.OptUnityLocale, Label: i18n.T("opt_unity_locale"), Type: "text", Default: "",
 				Help: i18n.T("opt_unity_locale_help")},
 		}}
+	case "unityassets":
+		return ConfigSchema{Fields: []ConfigSchemaField{
+			{Key: formats.OptUnityInclude, Label: i18n.T("opt_unity_include"), Type: "text",
+				Help: i18n.T("opt_unity_include_help")},
+			{Key: formats.OptUnityExclude, Label: i18n.T("opt_unity_exclude"), Type: "text",
+				Help: i18n.T("opt_unity_exclude_help")},
+		}}
 	}
 	return ConfigSchema{}
 }

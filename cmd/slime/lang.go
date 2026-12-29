@@ -12,7 +12,7 @@ import (
 
 func printLists() {
 	fmt.Println(i18n.T("list_extractors"))
-	for _, e := range []string{"rpgmaker", "wolfrpg", "antoolkit", "unityloc", "playmaker", "godot", "csv", "json"} {
+	for _, e := range []string{"rpgmaker", "wolfrpg", "antoolkit", "unityloc", "playmaker", "unityassets", "godot", "csv", "json"} {
 		fmt.Println("  -", i18n.T("extractor_"+e))
 	}
 	fmt.Println(i18n.T("list_translators"))

@@ -320,6 +320,7 @@ const (
 	scriptHan
 	scriptKana
 	scriptHangul
+	scriptCount
 )
 
 func scriptOfLang(lang string) textScript {

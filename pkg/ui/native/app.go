@@ -39,7 +39,7 @@ var providerIDs = []string{"google", "deepl", "ollama", ""}
 var providerHints = []string{"ui_hint_google", "ui_hint_deepl", "ui_hint_ollama", "tui_hint_memory"}
 
 // extractorIDs são os extratores do seletor (chaves i18n "extractor_<id>"); "" é a detecção automática.
-var extractorIDs = []string{"", "rpgmaker", "wolfrpg", "antoolkit", "unityloc", "playmaker", "godot", "csv", "json"}
+var extractorIDs = []string{"", "rpgmaker", "wolfrpg", "antoolkit", "unityloc", "playmaker", "unityassets", "godot", "csv", "json"}
 
 // deps são os pontos de contato com a janela e o sistema, trocados nos testes.
 type deps struct {
