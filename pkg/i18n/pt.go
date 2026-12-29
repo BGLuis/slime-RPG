@@ -23,7 +23,7 @@ OPÇÕES DE TRADUÇÃO:
   -e, --extractor    Força o extrator: rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, unityassets, godot, csv, json (padrão: detecção automática)
   --opt chave=valor  Opção do extrator; repita para várias (ver OPÇÕES DOS EXTRATORES)
   -t, --translator   Provedor: google, deepl, ollama (padrão: google)
-  -s, --source       Idioma de origem (padrão: ja)
+  -s, --source       Idioma de origem (padrão: o detectado no jogo; em filenames, ja)
   -d, --target       Idioma de destino (padrão: pt)
   --synopsis         Sinopse do jogo para dar contexto ao Ollama
   --model            Modelo do Ollama (padrão: $OLLAMA_MODEL ou qwen2.5)
