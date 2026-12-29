@@ -55,7 +55,7 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	str(&o.extractor, "", "Força o extrator: rpgmaker, wolfrpg, antoolkit, unityloc, playmaker, unityassets, godot, csv, json", "e", "extractor")
 	fs.Var(&o.extOpts, "opt", "Opção do extrator chave=valor (repetível)")
 	str(&o.translator, "google", "Provedor de tradução", "t", "translator", "service")
-	str(&o.source, "ja", "Idioma de origem", "s", "source", "from")
+	str(&o.source, "", "Idioma de origem", "s", "source", "from")
 	str(&o.target, "pt", "Idioma de destino", "d", "target", "to")
 	str(&o.synopsis, "", "Sinopse do jogo", "synopsis", "sinopse")
 	str(&o.model, "", "Modelo do Ollama", "model")
@@ -72,6 +72,8 @@ func (o *translateOptions) register(fs *flag.FlagSet) {
 	boolean(&o.tui, false, "Forçar Terminal UI", "tui")
 	boolean(&o.gui, false, "Forçar Desktop UI", "gui", "native")
 }
+
+const defaultSource = "ja"
 
 func newProvider(o translateOptions) (provider.Provider, error) {
 	return session.NewProvider(providerParams(o))

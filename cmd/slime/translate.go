@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,7 @@ func runHeadless(o translateOptions) int {
 			return 1
 		}
 	}
+	o.source = cmp.Or(o.source, det.ProbableLang, defaultSource)
 	if !o.jsonOutput {
 		fmt.Print(i18n.T("detected_game", det.GameName, det.Engine))
 		fmt.Print(i18n.T("detected_data", det.DataDir, det.FileCount))

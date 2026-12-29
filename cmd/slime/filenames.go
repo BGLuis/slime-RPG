@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -70,7 +71,7 @@ func runFilenames(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	res, err := filenames.Process(ctx, newFilenamesTranslator(prov), o.input, output, filenames.Options{
-		SrcLang: o.source, TgtLang: o.target, KeepOriginal: keepOriginal,
+		SrcLang: cmp.Or(o.source, defaultSource), TgtLang: o.target, KeepOriginal: keepOriginal,
 		Log: func(msg string) { fmt.Println(msg) },
 	})
 	if err != nil {
