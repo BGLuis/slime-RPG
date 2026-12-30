@@ -17,6 +17,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/i18n"
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
+	"github.com/BGLuis/slime-rpg/pkg/settings"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/egoist/mygo/ui"
 )
@@ -84,7 +85,13 @@ type harness struct {
 	prov  *fakeProvider
 }
 
+// newHarness abre a janela com movimento reduzido: cada clique mostra logo o resultado, e
+// só quem testa uma animação paga pelos quadros dela.
 func newHarness(t *testing.T) *harness {
+	return newMovingHarness(t, ui.Preferences{ReduceMotion: true})
+}
+
+func newMovingHarness(t *testing.T, prefs ui.Preferences) *harness {
 	t.Helper()
 	lang := i18n.Current()
 	t.Cleanup(func() { i18n.Set(lang) })
@@ -100,13 +107,17 @@ func newHarness(t *testing.T) *harness {
 			return memory.New(filepath.Join(dir, "memory.db"))
 		},
 		saveLanguage: func(i18n.Lang) error { return nil },
+		saveTheme:    func(string) error { return nil },
 		setTitle:     func(string) {},
 		closeWindow:  func() {},
 	})
-	h.Tester = ui.NewTester(h.app.view, 1080, 720)
+	h.Tester = ui.NewTesterWith(h.app.view, 1080, 720, ui.TesterOptions{Preferences: prefs})
 	t.Cleanup(h.app.shutdown)
 	return h
 }
+
+// settle deixa as animações terminarem: o relógio do testador só anda por Advance.
+func (h *harness) settle() { h.Advance(motionScreen + motionState) }
 
 func (h *harness) waitFor(what string, cond func() bool) {
 	h.t.Helper()
@@ -161,7 +172,7 @@ func (h *harness) configure(root string) {
 }
 
 // snapshot grava o quadro atual em SLIME_UI_SNAPSHOTS, para inspeção visual, nos
-// dois idiomas e no tamanho padrão e mínimo da janela.
+// dois idiomas, nos dois temas e no tamanho padrão e mínimo da janela.
 func (h *harness) snapshot(name string) {
 	h.t.Helper()
 	dir := os.Getenv("SLIME_UI_SNAPSHOTS")
@@ -171,14 +182,18 @@ func (h *harness) snapshot(name string) {
 	lang := i18n.Current()
 	for _, l := range i18n.Supported {
 		h.app.setLanguage(l)
-		for _, size := range [][2]int{{920, 620}, {1080, 720}} {
-			h.SetSize(size[0], size[1])
-			h.Frame()
-			h.writeImage(filepath.Join(dir, fmt.Sprintf("%s-%s-%d.png", name, l, size[0])))
+		for theme, dark := range map[string]bool{settings.ThemeLight: false, settings.ThemeDark: true} {
+			h.SetDark(dark)
+			for _, size := range [][2]int{{920, 620}, {1080, 720}} {
+				h.SetSize(size[0], size[1])
+				h.settle()
+				h.writeImage(filepath.Join(dir, fmt.Sprintf("%s-%s-%s-%d.png", name, l, theme, size[0])))
+			}
 		}
 	}
 	h.app.setLanguage(lang)
-	h.Frame()
+	h.SetDark(false)
+	h.settle()
 }
 
 func (h *harness) writeImage(path string) {

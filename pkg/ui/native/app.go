@@ -18,6 +18,7 @@ import (
 	"github.com/BGLuis/slime-rpg/pkg/memory"
 	"github.com/BGLuis/slime-rpg/pkg/provider"
 	"github.com/BGLuis/slime-rpg/pkg/provider/proxy"
+	"github.com/BGLuis/slime-rpg/pkg/settings"
 	"github.com/BGLuis/slime-rpg/pkg/ui/session"
 	"github.com/egoist/mygo/ui"
 )
@@ -51,8 +52,10 @@ type deps struct {
 	openMemory  session.MemoryOpener
 	// saveLanguage grava o idioma da interface para as próximas execuções.
 	saveLanguage func(l i18n.Lang) error
-	setTitle     func(title string)
-	closeWindow  func()
+	// saveTheme grava settings.ThemeLight ou settings.ThemeDark.
+	saveTheme   func(theme string) error
+	setTitle    func(title string)
+	closeWindow func()
 	// estimateDelay evita reestimar a cada tecla digitada nas opções.
 	estimateDelay time.Duration
 }
@@ -63,9 +66,14 @@ type app struct {
 	deps
 	screen screen
 	err    error
-	// langErr é a última falha ao gravar o idioma, que sai de err quando uma gravação
-	// posterior dá certo.
-	langErr error
+	// prefErr é a última falha ao gravar uma preferência, que sai de err quando uma
+	// gravação posterior dá certo.
+	prefErr error
+
+	theme     string  // escolhido pelo usuário; vazio segue o sistema
+	dark      bool    // tema do quadro atual
+	shown     screen  // tela do quadro anterior
+	direction float32 // 1 quando a tela atual veio de um avanço, -1 de uma volta
 
 	pathInput string
 	gamePath  string
@@ -88,19 +96,19 @@ type app struct {
 	estimateSeq          int
 	cancelEstimate       context.CancelFunc
 
-	job         *job.Job
-	mem         *memory.TranslationMemory // do job atual: a revisão ainda grava nela
-	snapshot    job.Snapshot
-	cancelRun   context.CancelFunc
-	runDone     chan error // resultado do job que a janela ainda não mostrou
-	runErr      error
-	finished    bool
-	paused      bool
-	canceling   bool
-	askCancel   bool
-	phaseMsg    string
-	throttleMsg string
-	files       ui.ListState
+	job        *job.Job
+	mem        *memory.TranslationMemory // do job atual: a revisão ainda grava nela
+	snapshot   job.Snapshot
+	cancelRun  context.CancelFunc
+	runDone    chan error // resultado do job que a janela ainda não mostrou
+	runErr     error
+	finished   bool
+	paused     bool
+	canceling  bool
+	askCancel  bool
+	phaseMsg   string
+	registered bool // o logo do resultado já se encaixou
+	files      ui.ListState
 
 	reviewable bool // o job terminou com textos para revisar
 	review     reviewState
@@ -184,10 +192,23 @@ func (a *app) errMsg() string {
 func (a *app) setLanguage(l i18n.Lang) {
 	i18n.Set(l)
 	a.setTitle(i18n.T("ui_title"))
-	if err := a.saveLanguage(l); err != nil {
-		a.langErr = i18n.NewError("lang_save_fail", err)
-		a.err = a.langErr
-	} else if a.err == a.langErr {
+	a.prefSaved(a.saveLanguage(l))
+}
+
+// toggleTheme troca o tema já nesta sessão, mesmo que a preferência não possa ser gravada.
+func (a *app) toggleTheme() {
+	a.theme = settings.ThemeDark
+	if a.dark {
+		a.theme = settings.ThemeLight
+	}
+	a.prefSaved(a.saveTheme(a.theme))
+}
+
+func (a *app) prefSaved(err error) {
+	if err != nil {
+		a.prefErr = i18n.NewError("lang_save_fail", err)
+		a.err = a.prefErr
+	} else if a.err == a.prefErr {
 		a.err = nil
 	}
 }
@@ -361,7 +382,7 @@ func (a *app) startJob() error {
 
 	a.job, a.mem, a.cancelRun, a.runDone = j, mem, cancel, done
 	a.snapshot = j.Snapshot()
-	a.runErr, a.phaseMsg, a.throttleMsg = nil, "", ""
+	a.runErr, a.phaseMsg, a.registered = nil, "", false
 	a.finished, a.paused, a.canceling, a.askCancel = false, false, false, false
 	a.reviewable, a.unwritten, a.written, a.writeErr = false, false, 0, nil
 	a.screen = screenRun
@@ -383,8 +404,8 @@ func (a *app) startJob() error {
 func (a *app) watch(j *job.Job, events <-chan event.Envelope) {
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
-	var phase, throttle string
-	dirty := false
+	var phase string
+	dirty, throttled := false, false
 	for {
 		select {
 		case env, ok := <-events:
@@ -392,21 +413,20 @@ func (a *app) watch(j *job.Job, events <-chan event.Envelope) {
 				return
 			}
 			dirty = true
-			switch e := env.Data.(type) {
-			case event.PhaseChangedEvent:
+			if e, ok := env.Data.(event.PhaseChangedEvent); ok {
 				phase = e.Message
-			case event.ProviderThrottledEvent:
-				throttle = e.Message
 			}
 		case <-tick.C:
-			if !dirty {
+			// O fim do limite não gera evento: enquanto ele dura, relê o job.
+			if !dirty && !throttled {
 				continue
 			}
 			dirty = false
-			snap, phase, throttle := j.Snapshot(), phase, throttle
+			snap, phase := j.Snapshot(), phase
+			throttled = snap.Throttled
 			a.post(func() {
 				if a.job == j && !a.finished {
-					a.snapshot, a.phaseMsg, a.throttleMsg = snap, phase, throttle
+					a.snapshot, a.phaseMsg = snap, phase
 				}
 			})
 		}

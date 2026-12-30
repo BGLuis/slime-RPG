@@ -199,119 +199,120 @@ func (a *app) finishCorrections() {
 }
 
 func (a *app) reviewScreen(c *ui.Context) {
-	r := &a.review
-	ui.Column(c.Key("review")).Grow(1).MinHeight(0).Padding(24).Gap(16).Children(func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-				ui.Text(c, i18n.T("ui_review_title")).FontSize(20).Bold()
-				muted(c, i18n.T("tui_review_sub"))
+	p, r := colors(c), &a.review
+	a.page(c, "review").Children(func() {
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+				display(c, i18n.T("ui_review_title")).SingleLine()
+				body(c, i18n.T("tui_review_sub")).TextColor(p.muted)
 			})
 			filter := r.filter
-			ui.Segmented(c, &filter, i18n.T("tui_filter_all"), i18n.T("tui_filter_partial")).
-				Label(i18n.T("ui_review_filter")).OnChange(func() { a.chooseFilter(filter) })
-			ui.Button(c, i18n.T("gui_back")).OnClick(a.closeReview)
+			ui.Box(c).Width(200).Shrink(0).Children(func() {
+				segmented(c, &filter, i18n.T("ui_review_filter"), i18n.T("tui_filter_all"), i18n.T("tui_filter_partial")).
+					OnChange(func() { a.chooseFilter(filter) })
+			})
+			button(c, i18n.T("gui_back"), buttonPlain, nil).OnClick(a.closeReview)
 		})
-		a.errorLine(c)
+		a.errorLine(c, pageGap)
 		if len(r.items) == 0 {
-			muted(c, i18n.T("tui_review_empty"))
-			a.reviewNotice(c)
+			body(c, i18n.T("tui_review_empty"))
+			a.reviewNotice(c, pageGap)
 			return
 		}
-		ui.Row(c).Grow(1).MinHeight(0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-			a.reviewTable(c)
-			card(c).Grow(2).Basis(0).MinWidth(0).MinHeight(0).Children(func() { a.reviewEditor(c) })
+		ui.Row(c).Grow(1).MinHeight(0).Gap(24).AlignItems(ui.Stretch).Children(func() {
+			a.reviewList(c)
+			ui.Column(c).Grow(2).Basis(0).MinWidth(0).Padding(0, 4, 4, 0).Children(func() {
+				sheet(c).Grow(1).MinHeight(0).Padding(20).Gap(10).Children(func() { a.reviewEditor(c) })
+			})
 		})
 	})
-	if !r.askDiscard {
-		return
-	}
 	reason := ""
 	if r.err != nil {
 		reason = reviewErrorText(r.err)
 	}
-	if ui.AlertDialog(c, &r.askDiscard, i18n.T("ui_review_refused"), reason,
-		i18n.T("ui_review_discard"), i18n.T("ui_review_keep")) == 0 {
+	if dialog(c, &r.askDiscard, i18n.T("ui_review_refused"), reason,
+		dialogButton{i18n.T("ui_review_keep"), buttonPlain}, dialogButton{i18n.T("ui_review_discard"), buttonDanger}) == 1 {
 		a.discardText()
 	}
 }
 
-func (a *app) reviewTable(c *ui.Context) {
-	t, r := c.Theme(), &a.review
-	cols := []ui.TableColumn{
-		{ID: "status", Title: i18n.T("ui_col_status"), Width: 90},
-		{ID: "file", Title: i18n.T("ui_col_file")},
-		{ID: "source", Title: i18n.T("ui_col_source")},
-	}
+func (a *app) reviewList(c *ui.Context) {
+	p, r := colors(c), &a.review
 	selected := r.current
 	r.list.Selected = &selected
-	ui.Table(c, &r.list, cols, len(r.items), func(row, col int) {
+	r.list.SelectionColor, r.list.SelectionTextColor = p.wash, p.text
+	list := ui.List(c, &r.list, len(r.items), func(row int) {
 		it := r.items[row]
-		switch col {
-		case 0:
-			text, color := "ok", t.TextMuted
+		source, target := oneLine(it.Source), oneLine(it.Target)
+		ui.Row(c).Height(56).Padding(0, 12).Gap(12).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+				label(c, source).SingleLine()
+				if target != source {
+					muted(c, target).SingleLine()
+				}
+			})
 			if it.Status == "partial" {
-				text, color = i18n.T("tui_tag_partial"), t.Warning
+				tag(c, i18n.T("tui_tag_partial"), p.dangerWash, p.danger, false)
 			}
-			if row == r.current {
-				color = t.AccentText
-			}
-			ui.Text(c, text).SingleLine().TextColor(color)
-		case 1:
-			ui.Text(c, it.File).SingleLine()
-		case 2:
-			ui.Text(c, strings.Join(strings.Fields(it.Source), " ")).SingleLine()
-		}
-	}).Grow(3).Basis(0).MinWidth(0).MinHeight(0).Label(i18n.T("ui_review_title")).
-		OnChange(func() { a.chooseRow(selected) })
+			mono(c, it.File).SingleLine().TextColor(p.muted).MaxWidth(160)
+		})
+	})
+	list.Grow(3).Basis(0).MinWidth(0).MinHeight(0).BorderWidth(1.5, 0, 0, 0).BorderColor(p.strong).
+		Label(i18n.T("ui_review_title")).OnChange(func() { a.chooseRow(selected) })
 }
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func (a *app) reviewEditor(c *ui.Context) {
-	r := &a.review
+	p, r := colors(c), &a.review
 	it := r.items[r.current]
-	muted(c, fmt.Sprintf("%d / %d · %s", r.current+1, len(r.items), it.File)).FontSize(12)
+	mono(c, fmt.Sprintf("%d / %d · %s", r.current+1, len(r.items), it.File)).TextColor(p.muted)
 	target := i18n.T("ui_review_target")
-	muted(c, i18n.T("ui_review_source"))
+	label(c, i18n.T("ui_review_source"))
 	ui.Scroll(c.Key("source" + it.ID)).Grow(1).Basis(0).MinHeight(0).Children(func() {
-		ui.Text(c, it.Source).Selectable()
+		body(c, it.Source).Selectable()
 	})
-	muted(c, target)
-	if ui.TextArea(c.Key("target"+it.ID), &r.draft).Label(target).Grow(1).Basis(0).MinHeight(0).Changed() {
+	label(c, target)
+	area := dressInput(c, ui.TextArea(c.Key("target"+it.ID), &r.draft)).
+		Label(target).Grow(1).Basis(0).MinHeight(0).Invalid(r.err != nil)
+	if area.Changed() {
 		r.saved, r.err = false, nil
 	}
-	muted(c, i18n.T("ui_review_autosave")).FontSize(12)
-	a.reviewNotice(c)
+	a.reviewNotice(c, 10)
+	muted(c, i18n.T("ui_review_autosave"))
 	ui.Row(c).Gap(8).Children(func() {
-		ui.PrimaryButton(c, i18n.T("ui_btn_save")).OnClick(func() { a.correct(false) })
-		ui.Button(c, i18n.T("ui_btn_lock")).OnClick(func() { a.correct(true) })
+		button(c, i18n.T("ui_btn_save"), buttonPrimary, nil).OnClick(func() { a.correct(false) })
+		button(c, i18n.T("ui_btn_lock"), buttonPlain, nil).OnClick(func() { a.correct(true) })
 	})
 }
 
-func (a *app) reviewNotice(c *ui.Context) {
-	t, r := c.Theme(), &a.review
-	switch {
-	case r.err != nil:
-		ui.Text(c, reviewErrorText(r.err)).TextColor(t.Danger).Selectable()
-	case r.saved:
-		ui.Text(c, i18n.T("tui_review_saved")).TextColor(t.Success)
-	}
+func (a *app) reviewNotice(c *ui.Context, gap float32) {
+	r := &a.review
+	unfold(c, gap, r.err != nil || r.saved, func() {
+		switch {
+		case r.err != nil:
+			notice(c.Key("refused"), reviewErrorText(r.err), noticeDanger).Transition(fadeIn(4))
+		case r.saved:
+			notice(c.Key("saved"), i18n.T("tui_review_saved"), noticeSuccess).Transition(fadeIn(4))
+		}
+	})
 }
 
 // writeNotice mostra, no resultado, a gravação das correções da revisão.
 func (a *app) writeNotice(c *ui.Context) {
-	t := c.Theme()
 	switch {
 	case a.writing:
-		ui.Row(c).Gap(8).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Spinner(c)
-			muted(c, i18n.T("tui_review_writing"))
+			body(c, i18n.T("tui_review_writing"))
 		})
 	case a.writeErr != nil:
 		// Uma linha por arquivo: sem limite, empurraria os botões para fora da janela.
 		ui.Scroll(c).MaxHeight(120).Children(func() {
-			ui.Text(c, i18n.T("tui_review_write_fail", reviewErrorText(a.writeErr))).TextColor(t.Danger).Selectable()
+			notice(c, i18n.T("tui_review_write_fail", reviewErrorText(a.writeErr)), noticeDanger)
 		})
 	case a.written > 0:
-		ui.Text(c, i18n.T("tui_review_written", a.written)).TextColor(t.Success)
+		notice(c, i18n.T("tui_review_written", a.written), noticeSuccess)
 	}
 }
 
