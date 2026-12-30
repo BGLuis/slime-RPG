@@ -65,6 +65,8 @@ type Job struct {
 	cachedCount   int
 	newCount      int
 	rateLimited   bool
+	limitedAt     time.Time // último HTTP 429
+	answeredAt    time.Time // última resposta sem erro do provedor
 	exitCode      int
 	backupPath    string
 	metaPath      string

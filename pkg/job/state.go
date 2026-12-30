@@ -38,6 +38,7 @@ type Snapshot struct {
 	SegmentsCached int             `json:"segments_cached"`
 	SegmentsNew    int             `json:"segments_new"`
 	RateLimited    bool            `json:"rate_limited"`
+	Throttled      bool            `json:"-"` // o provedor está limitando as requisições agora
 	RateLimitCD    int             `json:"rate_limit_cooldown"`
 	Files          []FileProgress  `json:"files"`
 	Duration       time.Duration   `json:"duration"`
@@ -98,12 +99,21 @@ func (j *Job) Snapshot() Snapshot {
 		SegmentsCached: j.cachedCount,
 		SegmentsNew:    j.newCount,
 		RateLimited:    j.rateLimited,
+		Throttled:      j.throttled(time.Now()),
 		Files:          filesCopy,
 		Duration:       dur,
 		BackupPath:     j.backupPath,
 		MetaPath:       metaPath,
 		ExitCode:       j.exitCode,
 	}
+}
+
+// throttleHold segura o aviso de limite depois do último 429: com vários lotes em
+// voo, respostas e recusas se alternam e ele piscaria.
+const throttleHold = 3 * time.Second
+
+func (j *Job) throttled(now time.Time) bool {
+	return !j.limitedAt.IsZero() && (j.answeredAt.Before(j.limitedAt) || now.Sub(j.limitedAt) < throttleHold)
 }
 
 // Pause pausa a execução ativa dos workers de tradução.

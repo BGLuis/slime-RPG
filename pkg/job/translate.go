@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/BGLuis/slime-rpg/pkg/detector"
 	"github.com/BGLuis/slime-rpg/pkg/engine"
@@ -75,7 +76,15 @@ func (j *Job) translate(ctx context.Context, plan *formats.Plan, det *detector.D
 				storeErr = err
 			}
 		},
+		OnAnswered: func() {
+			j.mu.Lock()
+			j.answeredAt = time.Now()
+			j.mu.Unlock()
+		},
 		OnRateLimited: func() {
+			j.mu.Lock()
+			j.limitedAt = time.Now()
+			j.mu.Unlock()
 			throttleOnce.Do(func() {
 				j.bus.PublishEvent(event.EventProviderThrottled, event.ProviderThrottledEvent{
 					Provider:       j.cfg.ProviderName,
