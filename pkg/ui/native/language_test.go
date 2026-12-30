@@ -101,7 +101,7 @@ func TestExtractorOptionsFollowTheLanguage(t *testing.T) {
 		t.Errorf("aviso = %q, quer em inglês", h.app.errMsg())
 	}
 	h.choose("Automatic", i18n.T("extractor_csv"))
-	h.click("Use this game ›")
+	h.click("Use this game")
 	if !h.HasText("Columns to translate") || h.HasText("Colunas a traduzir") {
 		t.Errorf("os rótulos das opções não seguiram o idioma: %q", h.Texts())
 	}

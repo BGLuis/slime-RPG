@@ -44,6 +44,9 @@ type Options struct {
 
 	// OnRateLimited é chamado a cada HTTP 429 recebido.
 	OnRateLimited func()
+	// OnAnswered é chamado a cada resposta sem erro do provedor. Um lote que falhou
+	// também conta em OnProgress, que por isso não prova que o provedor voltou.
+	OnAnswered func()
 }
 
 // Stats resume a última execução.
@@ -255,6 +258,9 @@ func (e *Engine) runBatch(ctx context.Context, batch []string, srcLang, tgtLang 
 		out, err := e.prov.TranslateBatch(ctx, batch, srcLang, tgtLang)
 		if err == nil {
 			e.successes.Add(1)
+			if e.opts.OnAnswered != nil {
+				e.opts.OnAnswered()
+			}
 			if len(out) == len(batch) {
 				return out, nil
 			}

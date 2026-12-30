@@ -1,7 +1,6 @@
 package native
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -220,16 +219,16 @@ func TestFileCountIsOnlyShownForTheDetectedEngine(t *testing.T) {
 	h := newHarness(t)
 	root, _ := writeGame(t)
 	h.open(root)
-	counted := i18n.T("tui_cfg_info", h.app.detected.Engine, h.app.detected.DataDir, 2)
-	if !h.HasText(counted) {
+	counted := func() bool { return slices.Contains(h.Texts(), i18n.T("ui_stat_files")) }
+	if !counted() {
 		t.Fatalf("falta a contagem do jogo detectado: %q", h.Texts())
 	}
 	h.choose(i18n.T("extractor_auto"), i18n.T("extractor_json"))
-	if info := fmt.Sprintf("%s · %s", h.app.game.Engine, h.app.game.DataDir); !slices.Contains(h.Texts(), info) {
-		t.Errorf("quer %q sem a contagem: %q", info, h.Texts())
+	if !slices.Contains(h.Texts(), string(h.app.game.Engine)) || counted() {
+		t.Errorf("quer a engine escolhida sem a contagem: %q", h.Texts())
 	}
 	h.choose(i18n.T("extractor_json"), i18n.T("extractor_rpgmaker"))
-	if !h.HasText(counted) {
+	if !counted() {
 		t.Errorf("o extrator da engine detectada mantém a contagem: %q", h.Texts())
 	}
 }

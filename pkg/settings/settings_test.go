@@ -91,3 +91,30 @@ func TestResolveLanguageUsesStoredAndDoesNotCreateDB(t *testing.T) {
 		t.Errorf("flag deve vencer o armazenado, got %q", got)
 	}
 }
+
+func TestStoredThemeDoesNotCreateDBAndIgnoresUnknownValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	if got := StoredTheme(path); got != "" || fileExists(path) {
+		t.Fatalf("sem preferência: tema %q, criou o banco: %v", got, fileExists(path))
+	}
+	if err := SaveTheme(path, ThemeDark); err != nil {
+		t.Fatal(err)
+	}
+	if got := StoredTheme(path); got != ThemeDark {
+		t.Errorf("tema = %q, quer %q", got, ThemeDark)
+	}
+	if err := SaveTheme(path, "azul"); err == nil {
+		t.Error("um tema desconhecido não deveria ser gravado")
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set(themeKey, "azul"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if got := StoredTheme(path); got != "" {
+		t.Errorf("um valor desconhecido deveria seguir o sistema, veio %q", got)
+	}
+}
