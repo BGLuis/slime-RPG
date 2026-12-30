@@ -75,6 +75,45 @@ func SaveLanguage(path string, l i18n.Lang) error {
 	return s.Set(i18n.SettingKey, string(l))
 }
 
+// themeKey guarda o tema da janela: ThemeLight ou ThemeDark.
+const themeKey = "gui_theme"
+
+// Temas que a janela pode guardar. Sem preferência, ela segue o sistema.
+const (
+	ThemeLight = "light"
+	ThemeDark  = "dark"
+)
+
+// StoredTheme lê o tema da janela em path; vazio se ausente ou ilegível.
+// Não cria o banco quando ele ainda não existe.
+func StoredTheme(path string) string {
+	if !fileExists(path) {
+		return ""
+	}
+	s, err := Open(path)
+	if err != nil {
+		return ""
+	}
+	defer s.Close()
+	if v := s.Get(themeKey, ""); v == ThemeLight || v == ThemeDark {
+		return v
+	}
+	return ""
+}
+
+// SaveTheme persiste theme em path.
+func SaveTheme(path, theme string) error {
+	if theme != ThemeLight && theme != ThemeDark {
+		return fmt.Errorf("tema não suportado: %q", theme)
+	}
+	s, err := Open(path)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return s.Set(themeKey, theme)
+}
+
 // ResolveLanguage resolve o idioma efetivo usando o settings.db padrão.
 // Não cria o banco quando ele ainda não existe.
 func ResolveLanguage(explicit string, getenv func(string) string) i18n.Lang {
