@@ -1,6 +1,8 @@
 package validator
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -646,4 +648,51 @@ func TestRuntimeDeniesDownloads(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestValidateStatic_XLSX(t *testing.T) {
+	makeXLSX := func(sheetXML string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create("xl/worksheets/sheet1.xml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(sheetXML))
+		_ = zw.Close()
+		return buf.Bytes()
+	}
+
+	writeBase := func(root string, xlsx []byte) {
+		mustWrite(t, filepath.Join(root, "index.html"), "<html></html>")
+		mustWrite(t, filepath.Join(root, "data/System.json"), `{"gameTitle":"Test"}`)
+		mustWrite(t, filepath.Join(root, "js/plugins.js"), `var $plugins = [];`)
+		if err := os.WriteFile(filepath.Join(root, "data/ExternMessage.xlsx"), xlsx, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Caso 1: XLSX válido
+	okDir := t.TempDir()
+	writeBase(okDir, makeXLSX(`<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Olá</t></is></c></row></sheetData></worksheet>`))
+	rep, err := ValidateStatic(context.Background(), okDir, "")
+	if err != nil || rep.HasErrors() {
+		t.Fatalf("esperava XLSX válido sem erros, err=%v issues=%+v", err, rep.Issues)
+	}
+
+	// Caso 2: XLSX com placeholder __XTOK_ residual
+	phDir := t.TempDir()
+	writeBase(phDir, makeXLSX(`<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Olá __XTOK_0__</t></is></c></row></sheetData></worksheet>`))
+	rep, err = ValidateStatic(context.Background(), phDir, "")
+	if err != nil || !rep.HasErrors() {
+		t.Fatalf("esperava erro de placeholder em XLSX, err=%v issues=%+v", err, rep.Issues)
+	}
+
+	// Caso 3: XLSX corrompido (não é ZIP)
+	badDir := t.TempDir()
+	writeBase(badDir, []byte("not-a-zip"))
+	rep, err = ValidateStatic(context.Background(), badDir, "")
+	if err != nil || !rep.HasErrors() {
+		t.Fatalf("esperava erro de ZIP corrompido, err=%v issues=%+v", err, rep.Issues)
+	}
 }

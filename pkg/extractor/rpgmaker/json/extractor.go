@@ -78,7 +78,9 @@ func (e *MVExtractor) CanHandle(filePath string) bool {
 		rxKRDWordFile.MatchString(base) ||
 		rxPluginsFile.MatchString(base) ||
 		isCSVFile(base) ||
-		isHTMLFile(base)
+		isXLSXFile(base) ||
+		isHTMLFile(base) ||
+		isCustomDataJSON(filePath)
 }
 
 // collector acumula segmentos guardando no contexto o JSON Pointer do texto,
@@ -145,6 +147,9 @@ func (e *MVExtractor) Extract(filePath string, data []byte) ([]*model.Segment, e
 	if isCSVFile(base) {
 		return e.extractUskCSV(filePath, data)
 	}
+	if isXLSXFile(base) {
+		return e.extractXLSX(filePath, data)
+	}
 	if isHTMLFile(base) {
 		return e.extractHTML(base, data)
 	}
@@ -174,6 +179,8 @@ func (e *MVExtractor) Extract(filePath string, data []byte) ([]*model.Segment, e
 		e.extractKRDMsg(c, raw)
 	case rxKRDDBFile.MatchString(base):
 		e.extractKRDDB(c, raw)
+	case isCustomDataJSON(filePath):
+		e.extractCustomDataJSON(c, raw)
 	}
 	return c.segments, nil
 }
@@ -188,6 +195,9 @@ func (e *MVExtractor) Inject(filePath string, originalData []byte, segments []*m
 	}
 	if isCSVFile(base) {
 		return e.injectUskCSV(filePath, originalData, segments)
+	}
+	if isXLSXFile(base) {
+		return e.injectXLSX(filePath, originalData, segments)
 	}
 	if isHTMLFile(base) {
 		return e.injectHTML(base, originalData, segments)

@@ -388,3 +388,49 @@ func TestPluginsJsKRDMultilingualAndInlineLang(t *testing.T) {
 		t.Errorf("TorigoyaMZ_CommonMenu name = %q", item0["name"])
 	}
 }
+
+func TestPluginsJsSkipsTargetsCEPresetsAndSwitches(t *testing.T) {
+	ext := NewMVExtractor()
+	sampleJS := `var $plugins = [
+		{
+			"name": "PictureBreath",
+			"status": true,
+			"parameters": {"targets": "秘書", "cycleSec": "4.5"}
+		},
+		{
+			"name": "TachiePreload",
+			"status": true,
+			"parameters": {"showCE": "立ち絵_表示", "maxInflight": "3"}
+		},
+		{
+			"name": "HisyoRoom",
+			"status": true,
+			"parameters": {"switch": "秘書室：説明中", "prefix": "Iin-"}
+		},
+		{
+			"name": "ShopUI",
+			"status": true,
+			"parameters": {"seOk": "UI_選択", "seNg": "UI_ブブ", "seClose": "UI_戻る"}
+		},
+		{
+			"name": "ExternMessage",
+			"status": true,
+			"parameters": {
+				"Presets": "[\"{\\\"name\\\": \\\"Atype\\\", \\\"commands\\\": \\\":bubble[left]:size[26]\\\"}\", \"{\\\"name\\\": \\\"Btype\\\", \\\"commands\\\": \\\":bubble[right]\\\"}\"]",
+				"CustomMacros": "[\"{\\\"name\\\": \\\"Ctype\\\", \\\"commands\\\": \\\":bubble[center]\\\"}\"]"
+			}
+		}
+	];`
+
+	segs, err := ext.Extract("plugins.js", []byte(sampleJS))
+	if err != nil {
+		t.Fatalf("Extract failed: %v", err)
+	}
+	if len(segs) != 0 {
+		var got []string
+		for _, s := range segs {
+			got = append(got, s.Source())
+		}
+		t.Errorf("esperava 0 segmentos técnicos, obteve %v", got)
+	}
+}

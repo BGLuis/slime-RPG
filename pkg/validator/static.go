@@ -50,6 +50,7 @@ func validateStaticInternal(ctx context.Context, gameDir, originalDir string) (*
 	assets := NewAssetIndex(webRoot)
 	validateRPGDataDir(ctx, webRoot, orig, report)
 	validateRPGCSVFiles(ctx, webRoot, report)
+	validateRPGXLSXFiles(ctx, webRoot, report)
 	validatePluginsJS(webRoot, orig, assets, report)
 	return report, webRoot, nil
 }

@@ -66,6 +66,10 @@ func TestMaskPreservesKRDAndLiteralNewlines(t *testing.T) {
 			in:   `Hello\nbut not \N[1]`,
 			want: "Hello__XTOK_1__but not __XTOK_0__",
 		},
+		{
+			in:   `風紀Lv{lv} × {per} \BuUsoか`,
+			want: "風紀Lv__XTOK_0__ × __XTOK_1__ __XTOK_2__か",
+		},
 	}
 
 	for _, c := range cases {

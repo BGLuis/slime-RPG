@@ -32,6 +32,9 @@ var (
 		"addposition": {}, "paddingtop": {}, "hidebutton": {},
 		"width": {}, "height": {}, "startwidth": {}, "startheight": {},
 		"allowedplatforms": {},
+		"target":           {}, "targets": {}, "switch": {}, "switches": {},
+		"variable": {}, "variables": {}, "commonevent": {}, "showce": {}, "ce": {},
+		"prefix": {}, "presets": {},
 	}
 
 	ignoreParamSuffixes = []string{
@@ -39,6 +42,7 @@ var (
 		"skin", "image", "imagename", "picture", "picturename",
 		"bgm", "bgs", "parallax", "battleback", "filename", "fontfilename",
 		"width", "height", "button", "hotkey",
+		"switch", "variable", "commonevent", "ce", "target", "targets", "parts",
 	}
 
 	textParamKeyHints = []string{
@@ -158,8 +162,9 @@ func (w *pluginWalker) walk(chain []string, ptr, key, path string, val any, forc
 		}
 		w.appendSegment(w.idPrefix+path, v, appendChain(chain, ptr), path, nil)
 	case map[string]any:
+		presetStruct := isCommandPresetStruct(v)
 		for _, k := range sortedKeys(v) {
-			if ignoredParam(k) {
+			if ignoredParam(k) || (presetStruct && strings.EqualFold(k, "name")) {
 				continue
 			}
 			w.walk(chain, ptr+"/"+jsonedit.EscapePointer(k), k, path+"/"+k, v[k], forceText)
@@ -328,12 +333,34 @@ func applyPluginEdits(doc []byte, edits []pluginEdit) ([]byte, error) {
 }
 
 func ignoredParam(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
+	trimmed := strings.TrimSpace(key)
+	k := strings.ToLower(trimmed)
 	if _, ignored := ignoreParamKeys[k]; ignored {
 		return true
 	}
 	for _, sfx := range ignoreParamSuffixes {
 		if strings.HasSuffix(k, sfx) {
+			return true
+		}
+	}
+	// Prefixos camelCase/snake_case de áudio (seOk, seClose, bgmBattle, meClear),
+	// sem bloquear palavras comuns como "Select" ou "Settings".
+	for _, pfx := range []string{"se", "bgm", "bgs", "me"} {
+		if len(trimmed) > len(pfx) && strings.EqualFold(trimmed[:len(pfx)], pfx) {
+			next := rune(trimmed[len(pfx)])
+			if unicode.IsUpper(next) || next == '_' || next == '-' || next == ' ' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isCommandPresetStruct reconhece structs de macro/preset (ex.: ExternMessage Presets)
+// cujo "name" é chamado como diretiva :name e nunca exibido ao jogador.
+func isCommandPresetStruct(m map[string]any) bool {
+	for _, k := range []string{"commands", "command"} {
+		if raw, ok := m[k].(string); ok && strings.HasPrefix(strings.TrimSpace(raw), ":") {
 			return true
 		}
 	}

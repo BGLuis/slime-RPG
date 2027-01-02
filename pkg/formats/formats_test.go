@@ -58,6 +58,40 @@ func TestRPGMakerPlanIncludesPluginsJS(t *testing.T) {
 	}
 }
 
+func TestRPGMakerPlanIncludesXLSXAndCustomDataJSON(t *testing.T) {
+	game := t.TempDir()
+	for _, f := range []string{
+		"www/data/System.json",
+		"www/data/CompanyTerms.json",
+		"www/data/Setsumei.json",
+		"www/data/ExternMessage.xlsx",
+		"www/data/Animations.json",
+		"www/data/Tilesets.json",
+		"www/data/CommonEvents - コピー.json",
+		"www/js/plugins.js",
+	} {
+		touch(t, filepath.Join(game, f))
+	}
+	det, err := detector.Detect(game)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ForDetection(det, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"www/data/CompanyTerms.json",
+		"www/data/ExternMessage.xlsx",
+		"www/data/Setsumei.json",
+		"www/data/System.json",
+		"www/js/plugins.js",
+	}
+	if got := rels(plan); !slices.Equal(got, want) {
+		t.Errorf("arquivos = %v, esperava %v", got, want)
+	}
+}
+
 func TestRPGMakerPlanIncludesKRDExternalFilesAndSkipsCopies(t *testing.T) {
 	game := t.TempDir()
 	for _, f := range []string{

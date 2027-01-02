@@ -33,7 +33,7 @@ func MaskMatchers() []masking.Matcher {
 		codeOnly{regexp.MustCompile(`(?:&&|\|\||>=|<=|!==|===|!=|==)`)},
 		regexp.MustCompile(`\$\s*[a-z]+[A-Z][a-zA-Z]*`),
 		regexp.MustCompile(`(?i)</?[a-zA-Z][a-zA-Z0-9]*(?:\s+[^>]*)?/?>`),
-		regexp.MustCompile(`(?:(?i)\\LANGF?END|(?i)/LANGFEND|(?i)<#[0-9a-f]{3,8}>|\\[n.|!^${}G#+\-])`),
+		regexp.MustCompile(`(?:(?i:\\LANGF?END|/LANGFEND|<#[0-9a-f]{3,8}>)|\{[A-Za-z][A-Za-z0-9_]*\}|\\[A-Z][a-z][A-Za-z0-9_]*|\\[n.|!^${}G#+\-])`),
 	}
 }
 
